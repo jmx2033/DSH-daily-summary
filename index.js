@@ -963,15 +963,40 @@ async function collectSources(query, window, options, selfSessionId) {
 
   try {
     records = await query.filterSessions([{ kind: 'created-at', to }])
-  } catch (error) {
-    return {
-      error: `会话列表读不出：${error instanceof Error ? error.message : String(error)}`,
-      sessions: [],
-      sessionCount: 0,
-      shellSessions: 0,
-      scanned: 0,
-      skippedForLimit: 0,
-      unreadable: 0,
+  } catch (firstError) {
+    // DSH 的 session-query 在「同一会话的 live 头与磁盘头不一致」时会整体抛
+    // SESSION_QUERY_SOURCE_CONFLICT（见 dsh-session-query 的 assertSessionHeadersCompatible）。
+    // 那是**一个**会话的问题，不该让整天取数作废，所以降级重试：
+    //   1) 不带 created-at 过滤再要一次（绕开触发比对的路径）
+    //   2) 本地按 createdAt 过滤
+    // 两次都失败才如实报错。
+    try {
+      const allRecords = await query.filterSessions([])
+      const list = Array.isArray(allRecords) ? allRecords : []
+      records = list.filter((record) => {
+        const createdAt = Number(record?.header?.createdAt)
+        return !Number.isFinite(createdAt) || createdAt <= to
+      })
+    } catch {
+      const rawMessage = firstError instanceof Error ? firstError.message : String(firstError)
+      // DSH 的报错形如 session source headers conflict for session "session-5d2ccebf…"，
+      // 把 sessionId 单独抠出来，方便直接定位是哪个会话需要修。
+      const conflictId = /for session "([^"]+)"/.exec(rawMessage)?.[1]
+      return {
+        error: `会话列表读不出：${rawMessage}`,
+        degraded: true,
+        conflictSessionId: conflictId ?? null,
+        hint: conflictId
+          ? `会话 ${conflictId} 的 live 头与磁盘副本不一致（SESSION_QUERY_SOURCE_CONFLICT）。这是临时状态，可以稍后重试；一直复发就在 DSH 里重新打开或归档该会话。`
+          : '这通常是某个会话的 live 头与磁盘副本不一致（SESSION_QUERY_SOURCE_CONFLICT），属临时状态；稍后重试或重启 DSH 通常可恢复。',
+        retryable: true,
+        sessions: [],
+        sessionCount: 0,
+        shellSessions: 0,
+        scanned: 0,
+        skippedForLimit: 0,
+        unreadable: 0,
+      }
     }
   }
 
@@ -1438,6 +1463,31 @@ function buildNotice({ eventCount, sessionCount: coveredSessions, hasUncertain }
  * 输出自检：把 SKILL.md「输出自检」6 条与「禁止事项」里可机检的部分做成确定性检查。
  * 只报告，不改稿；由模型按结果自行修订。
  */
+/**
+ * 判断成稿是不是「全空」——四段都只有那句「今天没有记录到…」。
+ *
+ * 用途：全空成稿不记为已交付。取数侧临时故障（例如 DSH 的 SESSION_QUERY_SOURCE_CONFLICT）
+ * 会让模型按降级写出四段空话，自检还会通过；若把它当成正常交付，那一天就再也不会产出。
+ *
+ * 保守判定：只要任何一段里有「今天没有记录到」以外的实质内容，就算非空。
+ */
+function isFullyEmptyDraft(text) {
+  const lines = String(text ?? '')
+    .split(/\r?\n/)
+    .map((line) => line.trim())
+    .filter(Boolean)
+  if (lines.length === 0) return true
+  const emptyMarkers = ['今天没有记录到这方面的事', '今天没有记录到可以回看的思考']
+  // 抬头、四个段标题、以及「今天没有记录到…」这类空话之外，只要还有别的字就算非空。
+  const substance = lines.filter((line) => {
+    if (line.startsWith('每日总结')) return false
+    if (FIXED_TITLES.includes(line)) return false
+    if (emptyMarkers.some((marker) => line.includes(marker))) return false
+    return true
+  })
+  return substance.length === 0
+}
+
 function selfCheck(text, window, alternates = [], options = {}) {
   const problems = []
   const lines = text.split(/\r?\n/)
@@ -1935,6 +1985,7 @@ export {
   RUNTIME_RULES,
   USER_VOICE_RULES,
   FIXED_TITLES,
+  isFullyEmptyDraft,
   SNAPSHOT_RETENTION_DAYS,
   FOURTH_SECTION_RULE,
   FOURTH_SECTION_MIN_LINES,
@@ -2391,9 +2442,23 @@ export function apply(ctx, config = {}) {
       // 手动触发不看这个标记，想再要一份就直接重新生成。
       // 不依赖模型记得传 markDelivered —— 自动化路径下它不会传。
       if (result.ok) {
-        await writeState(stateFile, recordDelivered(state, recorded.date, recorded.dayStart, deliveredBy))
-        result.markedDelivered = true
-        result.deliveredDate = recorded.date
+        // 但**全空成稿**不能记：2026-11-30 实测，DSH 侧抛了 SESSION_QUERY_SOURCE_CONFLICT，
+        // 取数整体失败、模型按降级写了四段「今天没有记录到…」，自检照样通过。
+        // 若把它记成已交付，那天就再也不会自动产出，等于用空内容锁死了一整天。
+        // 判据只看成稿是否全空，不看守则之外的任何东西，避免误伤真的空白日。
+        const emptyCheck = isFullyEmptyDraft(text)
+        if (emptyCheck) {
+          result.markedDelivered = false
+          result.emptyDraftSkipped = true
+          result.deliveredDate = undefined
+          result.message =
+            '成稿四段全为「今天没有记录到…」，不记为已交付，也不写日志：' +
+            '这一天可以稍后重跑（conclusion 通常是取数侧临时故障）。'
+        } else {
+          await writeState(stateFile, recordDelivered(state, recorded.date, recorded.dayStart, deliveredBy))
+          result.markedDelivered = true
+          result.deliveredDate = recorded.date
+        }
 
         // 自动写进日志文件。写失败不能把自检结论翻成失败——
         // 成稿本身是合格的，只是落盘这一步没成，原因如实带回给调用方。

@@ -518,6 +518,81 @@ assert.equal(
   `用户第一人称不该被拦：${JSON.stringify(userVoiceCheck.problems)}`,
 )
 
+// 取数降级：filterSessions 带过滤时报冲突，应改用不带过滤的列表重试
+// （2026-11-30 实测：一个会话头的 live/磁盘不一致，让整天取数整体作废）
+{
+  const conflictLogs = {
+    'session-a': {
+      session: { id: 'session-a', createdAt: now - HOUR, cwd: 'D:/w' },
+      events: [
+        {
+          type: 'user/message',
+          time: now - 1800_000,
+          data: { content: [{ type: 'text', text: '降级重试也要能拿到这条' }] },
+        },
+      ],
+    },
+  }
+  const degradeQuery = {
+    async filterSessions(filters) {
+      // 带 created-at 过滤 → 模拟 DSH 抛冲突
+      if (Array.isArray(filters) && filters.length > 0) {
+        throw new Error('session source headers conflict for session "session-5d2ccebf-dead"')
+      }
+      return Object.values(conflictLogs).map((log) => ({
+        header: log.session,
+        live: false,
+        persisted: true,
+      }))
+    },
+    async readSession(id) {
+      const log = conflictLogs[id]
+      if (!log) throw new Error(`no such session ${id}`)
+      return { session: log.session, inheritedEventCount: 0, events: log.events }
+    },
+    async readTitleSnapshots(ids) {
+      return ids.map((sessionId) => ({ sessionId, status: 'fulfilled', value: { title: undefined } }))
+    },
+  }
+  const degradeTools = new Map()
+  apply(makeCtx(degradeTools, { sessionQuery: degradeQuery }), { stateFile: freshState })
+  const degradedRes = await degradeTools.get('daily_summary').execute({}, {})
+  assert.equal(degradedRes.ok, true, '降级后仍应成功')
+  assert.equal(degradedRes.sources.error, undefined, '不该返回错误，应已用无过滤列表救回来')
+  assert.equal(degradedRes.sources.sessionCount, 1, '降级重试应拿到那个会话')
+  assert.ok(
+    degradedRes.sources.sessions[0].userMessages.includes('降级重试也要能拿到这条'),
+    '降级路径也要能取到素材',
+  )
+}
+
+// 两次都失败时才报错，且要带上冲突的 sessionId 与 retryable
+{
+  const deadQuery = {
+    async filterSessions() {
+      throw new Error('session source headers conflict for session "session-5d2ccebf-dead"')
+    },
+    async readSession() {
+      return { session: { id: 'x' }, events: [] }
+    },
+    async readTitleSnapshots() {
+      return []
+    },
+  }
+  const deadTools = new Map()
+  apply(makeCtx(deadTools, { sessionQuery: deadQuery }), { stateFile: freshState })
+  const deadRes = await deadTools.get('daily_summary').execute({}, {})
+  assert.equal(deadRes.ok, true, '通道失败不构成失败退出')
+  assert.ok(deadRes.sources.error, '应带回错误')
+  assert.equal(deadRes.sources.degraded, true, '应标成降级')
+  assert.equal(deadRes.sources.retryable, true, '应提示可重试')
+  assert.equal(
+    deadRes.sources.conflictSessionId,
+    'session-5d2ccebf-dead',
+    '应把冲突的 sessionId 抠出来',
+  )
+}
+
 // 均匀采样：必须覆盖首尾，不能等价于"只取最后 N 条"
 // （2026-10-31 实测：某会话当天 133 条用户消息只进来最后 8 条，上午中午全丢）
 {

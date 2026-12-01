@@ -10,6 +10,7 @@ import {
   pickThinkingHints,
   shareText,
   writeSnapshot,
+  isFullyEmptyDraft,
   RUNTIME_RULES,
   FIXED_TITLES,
   SNAPSHOT_RETENTION_DAYS,
@@ -255,6 +256,34 @@ assert.ok(FOURTH_SECTION_MIN_LINES < FOURTH_SECTION_MAX_LINES, '下界应小于�
   const hints = pickThinkingHints(entries, 5)
   const techish = hints.filter((t) => /根因|插件|日志|索引|配置|脚本|正则|注册表|字段/.test(t))
   assert.ok(techish.length >= 2, `技术类候选应占多数，实际 ${techish.length}/${hints.length}`)
+}
+
+// 17) 全空成稿判定：四段都只有「今天没有记录到…」才算全空
+{
+  const emptyDraft = [
+    '每日总结 · 2026-11-30（周一，本地时区，统计区间 00:00–24:00（进行中，截至 23:41））',
+    '',
+    '1.我觉得开心的事',
+    '- 今天没有记录到这方面的事',
+    '',
+    '2.我觉得充实的事（+ 我觉得有收获的事）',
+    '- 今天没有记录到这方面的事',
+    '',
+    '3.可能需要改进的事',
+    '- 今天没有记录到这方面的事',
+    '',
+    '4.今日份思考',
+    '今天没有记录到可以回看的思考。',
+  ].join('\n')
+  assert.equal(isFullyEmptyDraft(emptyDraft), true, '四段全空应判为全空成稿')
+
+  const hasOneItem = emptyDraft.replace(
+    '- 今天没有记录到这方面的事',
+    '- 修好了取数降级，一个会话冲突不再拖垮整天',
+  )
+  assert.equal(isFullyEmptyDraft(hasOneItem), false, '只要有一个实质条目就不是全空')
+
+  assert.equal(isFullyEmptyDraft(''), true, '空字符串算全空')
 }
 
 console.log('sampling-test: all assertions passed')
