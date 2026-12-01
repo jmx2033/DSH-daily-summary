@@ -11,6 +11,7 @@ import {
   shareText,
   writeSnapshot,
   isFullyEmptyDraft,
+  windowForDate,
   RUNTIME_RULES,
   FIXED_TITLES,
   SNAPSHOT_RETENTION_DAYS,
@@ -284,6 +285,33 @@ assert.ok(FOURTH_SECTION_MIN_LINES < FOURTH_SECTION_MAX_LINES, '下界应小于�
   assert.equal(isFullyEmptyDraft(hasOneItem), false, '只要有一个实质条目就不是全空')
 
   assert.equal(isFullyEmptyDraft(''), true, '空字符串算全空')
+}
+
+// 18) 显式日期补记：windowForDate 的合法性与边界
+{
+  const now = new Date(2026, 11, 1, 10, 16) // 2026-12-01 10:16
+  // 过去的日期 → 凌晨补记形态
+  const past = windowForDate('2026-11-30', now, 4)
+  assert.ok(past, '已过去的日期应能解析')
+  assert.equal(past.date, '2026-11-30')
+  assert.equal(past.branch, 'catch-up')
+  assert.equal(past.note, '（凌晨补记）')
+  assert.equal(past.interval, '00:00–24:00')
+
+  // 今天 → 走 resolveWindow（进行中，带截至时刻）
+  const today = windowForDate('2026-12-01', now, 4)
+  assert.ok(today, '今天应能解析')
+  assert.equal(today.date, '2026-12-01')
+  assert.equal(today.branch, 'in-progress')
+  assert.ok(String(today.note).includes('截至'), '今天应带截至时刻')
+
+  // 未来 → 拒绝
+  assert.equal(windowForDate('2026-12-02', now, 4), undefined, '未来日期应被拒绝')
+  // 非法格式 / 假日期 → 拒绝
+  assert.equal(windowForDate('2026/11/30', now, 4), undefined, '斜杠格式不接受')
+  assert.equal(windowForDate('2026-02-31', now, 4), undefined, '不存在的日期应被拒绝')
+  assert.equal(windowForDate('', now, 4), undefined, '空字符串应被拒绝')
+  assert.equal(windowForDate('abc', now, 4), undefined, '垃圾输入应被拒绝')
 }
 
 console.log('sampling-test: all assertions passed')

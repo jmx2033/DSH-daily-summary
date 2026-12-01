@@ -571,6 +571,41 @@ function catchUpWindow(dayStart) {
   }
 }
 
+/**
+ * 显式指定某一天的统计窗口（补记用）。
+ *
+ * 为什么需要：`resolveWindow` 只能按「现在几点」推算，所以取数失败或当天忘了跑时，
+ * 没法回头补那一天 —— force 只绕过交付检查，统计日还是按 now 算。
+ * 2026-12-01 实测：11-30 因 DSH 的会话头冲突取数失败、写成了空总结，而素材其实一直
+ * 在磁盘上，只是那天没读到。有了这个入口就能把那天的素材重新捞出来。
+ *
+ * 只接受 `YYYY-MM-DD`；日期不合法或晚于今天都返回 undefined，由调用方如实报错。
+ */
+function windowForDate(dateText, now, cutoverHour = DEFAULT_CUTOVER_HOUR) {
+  const match = /^(\d{4})-(\d{2})-(\d{2})$/.exec(String(dateText ?? '').trim())
+  if (!match) return undefined
+  const [, year, month, day] = match
+  const parsed = new Date(Number(year), Number(month) - 1, Number(day))
+  // 反查，排除 2026-02-31 这类「JS 会自动进位」的假日期
+  if (
+    Number.isNaN(parsed.getTime()) ||
+    parsed.getFullYear() !== Number(year) ||
+    parsed.getMonth() !== Number(month) - 1 ||
+    parsed.getDate() !== Number(day)
+  ) {
+    return undefined
+  }
+  const dayStart = startOfDay(parsed)
+  // 不允许指定未来：未来那一天还没内容可总结。
+  if (dayStart.getTime() > startOfDay(now).getTime()) return undefined
+  const base = catchUpWindow(dayStart)
+  // 若指定的就是「今天」，按日界规则给出准确注记（进行中，截至 HH:MM），而不是补记形态。
+  if (formatDate(dayStart) === formatDate(now)) {
+    return resolveWindow(now, undefined, cutoverHour)
+  }
+  return base
+}
+
 function formatHeadline(window) {
   return `每日总结 · ${window.date}（${window.weekday}，本地时区，统计区间 ${window.interval}${window.note}）`
 }
@@ -1986,6 +2021,7 @@ export {
   USER_VOICE_RULES,
   FIXED_TITLES,
   isFullyEmptyDraft,
+  windowForDate,
   SNAPSHOT_RETENTION_DAYS,
   FOURTH_SECTION_RULE,
   FOURTH_SECTION_MIN_LINES,
@@ -2159,6 +2195,13 @@ export function apply(ctx, config = {}) {
             '只在自动路径用得着：定时任务当天已交付过、又确实要重做时置为真。' +
             '手动触发本来就会重新生成，不需要它。默认 false。',
         },
+        date: {
+          type: 'string',
+          description:
+            'YYYY-MM-DD，补记某一天时用。默认按现在的时间推算统计日；' +
+            '指定后统计区间与抬头都按那一天算（已过去的日期走「凌晨补记」形态），' +
+            '不接受未来日期。取数失败或忘了跑的那天，可以用它把素材重新捞出来。',
+        },
         auto: {
           type: 'boolean',
           description:
@@ -2228,7 +2271,20 @@ export function apply(ctx, config = {}) {
       // "迟到触发该补昨天"，而后者即使昨天已交付也不该产出今天的一份空摘要。
       const autoRun = input.auto === true
       let window
-      if (autoRun) {
+      // 显式指定日期优先：补记某一天时不受「现在几点」影响。
+      // 2026-12-01 加：11-30 因 DSH 的会话头冲突取数失败写成空总结，事后想补，
+      // 但 resolveWindow 只能按 now 推算，force 也只绕过交付检查 —— 补不了。
+      if (typeof input.date === 'string' && input.date.trim()) {
+        const explicit = windowForDate(input.date, now, tuning.cutoverHour)
+        if (!explicit) {
+          return {
+            ok: false,
+            error:
+              `无法识别的日期：${input.date}。用 YYYY-MM-DD，且不能晚于今天（${formatDate(now)}）。`,
+          }
+        }
+        window = explicit
+      } else if (autoRun) {
         const settingsForWindow = await readSettings(settingsFile)
         const clockText = normalizeClock(settingsForWindow.scheduleTime) ?? normalizeClock(config.scheduleTime) ?? DEFAULT_SCHEDULE_TIME
         const [hour, minute] = clockText.split(':').map(Number)
@@ -2398,6 +2454,12 @@ export function apply(ctx, config = {}) {
           type: 'number',
           description: `第 4 段最少的思考点个数，默认 ${FOURTH_SECTION_MIN_LINES}，允许 1–${FOURTH_SECTION_MAX_LINES}。`,
         },
+        date: {
+          type: 'string',
+          description:
+            'YYYY-MM-DD，补记某一天时传，需与 daily_summary 的 date 一致；' +
+            '自检会按那一天的抬头校验，不传则按今天/昨天。',
+        },
       },
       required: ['text'],
       additionalProperties: false,
@@ -2427,7 +2489,13 @@ export function apply(ctx, config = {}) {
       // 所以除了按 now 算出的窗口，也接受「昨天的凌晨补记形态」，
       // 否则关机后延迟到早上补发时，成稿会被自检判成抬头不符而卡死。
       const alternate = catchUpWindow(addDays(now, -1))
-      const result = selfCheck(text, window, [alternate], {
+      // 补记某一天时，自检也要认那一天的抬头，否则会因为「抬头不是今天」被判不合格。
+      const backfill =
+        typeof input.date === 'string' && input.date.trim()
+          ? windowForDate(input.date, now, selfTuning.cutoverHour)
+          : undefined
+      const candidates = backfill ? [backfill, alternate] : [alternate]
+      const result = selfCheck(text, window, candidates, {
         thinkingAvailable: input.thinkingAvailable === true,
         minThinkingSentences: input.minThinkingSentences,
       })
