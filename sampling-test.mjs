@@ -211,8 +211,15 @@ assert.ok(FOURTH_SECTION_MIN_LINES < FOURTH_SECTION_MAX_LINES, '下界应小于�
   assert.ok(Array.isArray(RUNTIME_RULES), 'RUNTIME_RULES 应为数组')
   assert.ok(RUNTIME_RULES.length >= 7, '应包含全部运行时规则')
   assert.ok(joined.includes(FOURTH_SECTION_RULE), '第 4 段规则必须来自常量而非另写一份')
-  assert.ok(joined.includes('本机用户'), '口吻规则必须点明「我」指用户本人')
-  assert.ok(joined.includes('助手自称'), '口吻规则必须禁止助手自称')
+  assert.ok(joined.includes('sources.speakers'), '口吻规则必须指引模型查 speakers 标签表')
+  assert.ok(joined.includes('userMessages'), '口吻规则必须说明 userMessages 是「我」说的')
+  assert.ok(joined.includes('正例') && joined.includes('反例'), '口吻规则必须给正反例对照')
+  assert.ok(joined.includes('你一质疑我重测'), '反例要覆盖主客颠倒这种写法')
+  // 不能把「你」一刀切禁掉：用户手写日志里「你」很常见（实测 79 行）
+  assert.ok(
+    joined.includes('「你」本身没被禁'),
+    '规则必须说明「你」没有被禁用，否则会误伤用户的正常语感',
+  )
   assert.ok(joined.includes('语气按用户本人的习惯写'), '应包含用户风格条目')
   assert.ok(joined.includes('我靠'), '风格规则应允许用户常用的粗口')
   assert.ok(joined.includes('口语化'), '风格规则应要求口语化')

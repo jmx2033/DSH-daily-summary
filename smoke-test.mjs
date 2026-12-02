@@ -593,6 +593,34 @@ assert.equal(
   )
 }
 
+// 主客颠倒必须被拦：「你一质疑我重测」里「我」被当成了 DSH（2026-12-02 实测）
+const inverted = good.replace(
+  '规则能照着走通，才算写完。',
+  '你一质疑我重测\n第二行凑数\n第三行凑数',
+)
+const invertedCheck = await tools
+  .get('daily_summary_selfcheck')
+  .execute({ text: inverted, thinkingAvailable: true }, {})
+assert.equal(invertedCheck.ok, false, '主客颠倒应被判不合格')
+assert.ok(
+  invertedCheck.problems.some((p) => p.includes('主客颠倒') || p.includes('不用「你」')),
+  JSON.stringify(invertedCheck.problems),
+)
+
+// 正确写法（我让他……）不应被拦
+const correctVoice = good.replace(
+  '规则能照着走通，才算写完。',
+  '我一质疑，他重测了 300 token\n第二行凑数\n第三行凑数',
+)
+const correctCheck = await tools
+  .get('daily_summary_selfcheck')
+  .execute({ text: correctVoice, thinkingAvailable: true }, {})
+assert.equal(
+  correctCheck.ok,
+  true,
+  `正确口吻不该被拦：${JSON.stringify(correctCheck.problems)}`,
+)
+
 // 均匀采样：必须覆盖首尾，不能等价于"只取最后 N 条"
 // （2026-10-31 实测：某会话当天 133 条用户消息只进来最后 8 条，上午中午全丢）
 {
