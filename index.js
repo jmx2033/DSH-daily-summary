@@ -411,9 +411,10 @@ const FOURTH_SECTION_MAX_LINES = 3
  * `docs/SKILL.md` 是人工维护的 markdown，由 tests 断言关键片段一致，不做生成。
  */
 const FOURTH_SECTION_RULE =
-  '第 4 段不用 - 起行，每个思考点单独成段（一行）：' +
+  '第 4 段不用 - 起行，每个思考点单独成段（一行），每行开头留 4 个半角空格缩进：' +
   `${FOURTH_SECTION_MIN_LINES} 到 ${FOURTH_SECTION_MAX_LINES} 个点，每个点一行、可以写长（几十到一两百字都行，把一个点说透），` +
-  '行与行之间不空行。没有可回看的思考时写 今天没有记录到可以回看的思考。'
+  '行与行之间不空行。缩进是为了和段标题在视觉上分开、读起来更清爽；' +
+  '没有可回看的思考时写 今天没有记录到可以回看的思考。'
 
 /**
  * 素材里的说话人对照表 —— 把「我是谁」从语义判断变成查表。
@@ -1590,6 +1591,20 @@ function selfCheck(text, window, alternates = [], options = {}) {
         .filter(Boolean)
       if (bodyLines.some((line) => line.startsWith('- '))) {
         problems.push('第 4 段不用 - 起行：每个思考点直接写一句，靠换行区分')
+      }
+
+      // 缩进检查（2026-12-09）：每个思考点开头要留 4 个空格，和段标题在视觉上分开。
+      // 只看原始行（不 trim），否则缩进信息就丢了。
+      const rawBody = lines.slice(fourthStart + 1).filter((line) => line.trim().length > 0)
+      const declinedHere = rawBody.some((line) => line.includes('今天没有记录到可以回看的思考'))
+      if (!declinedHere && rawBody.length > 0) {
+        const noIndent = rawBody.filter((line) => !/^\s{4}/.test(line))
+        if (noIndent.length > 0) {
+          problems.push(
+            `第 4 段有 ${noIndent.length} 行没有 4 个空格缩进：每个思考点开头都要留 4 个半角空格，` +
+              '这样和段标题分开、读起来清爽。例：\n    这一行开头有 4 个空格',
+          )
+        }
       }
     }
   }

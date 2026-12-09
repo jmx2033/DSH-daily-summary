@@ -70,7 +70,7 @@ const good = [
   '- 今天没有记录到这方面的事',
   '',
   '4.今日份思考',
-  '规则能照着走通，才算写完。',
+  '    规则能照着走通，才算写完。',
 ].join('\n')
 const pass = await toolsAt('2026-10-19T13:04:00+08:00', { clock: () => new Date('2026-10-19T13:04:00+08:00') })
   .get('daily_summary_selfcheck')

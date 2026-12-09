@@ -50,7 +50,7 @@ const TODAY = '2026-10-20'
     '3.可能需要改进的事\n' +
     '- 今天没有记录到这方面的事\n\n' +
     '4.今日份思考\n' +
-    '真正稳的自动化是让状态可查，而不是让模型记得。'
+    '    真正稳的自动化是让状态可查，而不是让模型记得。'
   )
   const result = await selfcheck.execute({ text }, { agent: { id: 'session-branch' } })
   assert.equal(result.ok, true, `自检应通过，problems=${JSON.stringify(result.problems)}`)
@@ -300,7 +300,7 @@ const TODAY = '2026-10-20'
     '3.可能需要改进的事\n' +
     '- 今天没有记录到这方面的事\n\n' +
     '4.今日份思考\n' +
-    '把时间写死在判断里，换个启动时刻就会失效。'
+    '    把时间写死在判断里，换个启动时刻就会失效。'
   )
   const result = await t.get('daily_summary_selfcheck').execute({ text }, { agent: { id: 's-auto' } })
   assert.equal(result.ok, true, `早上补发昨天的抬头应被自检接受，problems=${JSON.stringify(result.problems)}`)

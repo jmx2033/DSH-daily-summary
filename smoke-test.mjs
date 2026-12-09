@@ -387,7 +387,7 @@ const autoCheck = await autoTools.get('daily_summary_selfcheck').execute({ text:
   '- 今天没有记录到这方面的事',
   '',
   '4.今日份思考',
-  '能自动的就不该留给模型记。',
+  '    能自动的就不该留给模型记。',
 ].join('\n') }, {})
 assert.equal(autoCheck.ok, true, JSON.stringify(autoCheck.problems))
 assert.equal(autoCheck.markedDelivered, true, '自检通过应自动标记已交付')
@@ -415,7 +415,7 @@ const good = [
   '- 有一处权限被拒；下一步先看沙箱策略。',
   '',
   '4.今日份思考',
-  '规则能照着走通，才算写完。',
+  '    规则能照着走通，才算写完。',
 ].join('\n')
 const pass = await tools.get('daily_summary_selfcheck').execute({ text: good }, {})
 assert.equal(pass.ok, true, JSON.stringify(pass.problems))
@@ -427,7 +427,7 @@ assert.ok(fail.problems.some((p) => p.includes('用户')))
 assert.ok(fail.problems.some((p) => p.includes('@scene')))
 
 // 第 4 段句数下界：素材里确实有可回看的思考时（thinkingAvailable），只写一句要拦住。
-const oneSentence = good.replace('规则能照着走通，才算写完。', '规则能照着走通。')
+const oneSentence = good.replace('规则能照着走通，才算写完。', '    规则能照着走通。')
 const thinCheck = await tools
   .get('daily_summary_selfcheck')
   .execute({ text: oneSentence, thinkingAvailable: true }, {})
@@ -440,7 +440,7 @@ assert.ok(
 // 两行写法应通过（按行数计，不要求每行带句号）
 const twoLines = good.replace(
   '规则能照着走通，才算写完。',
-  '规则能照着走通\n自检要能真的拦住问题',
+  '    规则能照着走通\n    自检要能真的拦住问题',
 )
 const thickCheck = await tools
   .get('daily_summary_selfcheck')
@@ -450,7 +450,7 @@ assert.equal(thickCheck.ok, true, JSON.stringify(thickCheck.problems))
 // 同一行写两句不算两个点：规则要的是分行，不是分句
 const sameLineTwo = good.replace(
   '规则能照着走通，才算写完。',
-  '规则能照着走通。才算写完。',
+  '    规则能照着走通。才算写完。',
 )
 const sameLineCheck = await tools
   .get('daily_summary_selfcheck')
@@ -463,7 +463,7 @@ assert.equal(pass.ok, true, '未开启时不应因句数报错')
 // 第 4 段按**非空行数**计，不按句号计：三行都不带句号也必须算 3 个点
 const noPeriodLines = good.replace(
   '规则能照着走通，才算写完。',
-  '规则能照着走通\n自检要能真的拦住问题\n文案不能和代码说的不一样',
+  '    规则能照着走通\n    自检要能真的拦住问题\n    文案不能和代码说的不一样',
 )
 const noPeriodCheck = await tools
   .get('daily_summary_selfcheck')
@@ -475,12 +475,12 @@ assert.equal(
 )
 
 // 单行无句号仍应被判不合格（不能被"有行就算过"蒙过去）
-const oneLineNoPeriod = good.replace('规则能照着走通，才算写完。', '规则能照着走通')
+const oneLineNoPeriod = good.replace('规则能照着走通，才算写完。', '    规则能照着走通')
 const oneLineCheck = await tools
   .get('daily_summary_selfcheck')
   .execute({ text: oneLineNoPeriod, thinkingAvailable: true }, {})
 assert.equal(oneLineCheck.ok, false, '单行应被判不合格')
-const dashFourth = good.replace('规则能照着走通，才算写完。', '- 规则能照着走通。')
+const dashFourth = good.replace('规则能照着走通，才算写完。', '    - 规则能照着走通。')
 const dashCheck = await tools
   .get('daily_summary_selfcheck')
   .execute({ text: dashFourth }, {})
@@ -507,7 +507,7 @@ assert.ok(
 // 用户本人视角的「我」不应被误判
 const userVoiceText = good.replace(
   '规则能照着走通，才算写完。',
-  '我先把规则走通\n再让自检真的拦住问题\n文案不能和代码说的不一样',
+  '    我先把规则走通\n    再让自检真的拦住问题\n    文案不能和代码说的不一样',
 )
 const userVoiceCheck = await tools
   .get('daily_summary_selfcheck')
@@ -610,7 +610,7 @@ assert.ok(
 // 正确写法（我让他……）不应被拦
 const correctVoice = good.replace(
   '规则能照着走通，才算写完。',
-  '我一质疑，他重测了 300 token\n第二行凑数\n第三行凑数',
+  '    我一质疑，他重测了 300 token\n    第二行凑数\n    第三行凑数',
 )
 const correctCheck = await tools
   .get('daily_summary_selfcheck')
@@ -619,6 +619,35 @@ assert.equal(
   correctCheck.ok,
   true,
   `正确口吻不该被拦：${JSON.stringify(correctCheck.problems)}`,
+)
+
+// 第 4 段每行要有 4 个空格缩进（2026-12-09 用户要求：和段标题分开、读起来清爽）
+const noIndentFourth = good.replace('    规则能照着走通，才算写完。', '规则能照着走通，才算写完。')
+const noIndentCheck = await tools
+  .get('daily_summary_selfcheck')
+  .execute({ text: noIndentFourth }, {})
+assert.equal(noIndentCheck.ok, false, '第 4 段没缩进应被判不合格')
+assert.ok(
+  noIndentCheck.problems.some((p) => p.includes('缩进')),
+  JSON.stringify(noIndentCheck.problems),
+)
+
+// 两个半角空格也算不够（要求至少 4 个）
+const twoSpaces = good.replace('    规则能照着走通，才算写完。', '  规则能照着走通，才算写完。')
+const twoSpaceCheck = await tools
+  .get('daily_summary_selfcheck')
+  .execute({ text: twoSpaces }, {})
+assert.equal(twoSpaceCheck.ok, false, '只缩进 2 个空格应被判不合格')
+
+// 「今天没有记录到可以回看的思考」那句不要求缩进
+const declinedFourth = good.replace('    规则能照着走通，才算写完。', '今天没有记录到可以回看的思考。')
+const declinedCheck = await tools
+  .get('daily_summary_selfcheck')
+  .execute({ text: declinedFourth }, {})
+assert.equal(
+  declinedCheck.ok,
+  true,
+  `无思考的降级句不该因缩进被拦：${JSON.stringify(declinedCheck.problems)}`,
 )
 
 // 均匀采样：必须覆盖首尾，不能等价于"只取最后 N 条"
