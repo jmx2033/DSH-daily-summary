@@ -61,13 +61,13 @@ const good = [
   noon.headline,
   '',
   '1.我觉得开心的事',
-  '- 把插件写完了。',
+  '    把插件写完了。',
   '',
   '2.我觉得充实的事（+ 我觉得有收获的事）',
-  '- 充实：一天把设计和实现串通了。',
+  '    充实：一天把设计和实现串通了。',
   '',
   '3.可能需要改进的事',
-  '- 今天没有记录到这方面的事',
+  '    今天没有记录到这方面的事',
   '',
   '4.今日份思考',
   '    规则能照着走通，才算写完。',
@@ -77,7 +77,7 @@ const pass = await toolsAt('2026-10-19T13:04:00+08:00', { clock: () => new Date(
   .execute({ text: good }, {})
 assert.equal(pass.ok, true, JSON.stringify(pass.problems))
 
-const bad = good.replace('4.今日份思考', '4.今日份思考 @scene#57:"开发 Skill"').replace('- 充实：', '- 充实：用户')
+const bad = good.replace('4.今日份思考', '4.今日份思考 @scene#57:"开发 Skill"').replace('    充实：', '    充实：用户')
 const fail = await toolsAt('2026-10-19T13:04:00+08:00', { clock: () => new Date('2026-10-19T13:04:00+08:00') })
   .get('daily_summary_selfcheck')
   .execute({ text: bad }, {})

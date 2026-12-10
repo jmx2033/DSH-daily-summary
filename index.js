@@ -470,7 +470,10 @@ const USER_VOICE_RULES = [
  * 模型实际只读到这里。所以把运行时规则收敛成一个常量，SKILL.md 降级为设计说明。
  */
 const RUNTIME_RULES = [
-  '第 1、2、3 段每条以 - 起行，一事一条，每段真实事件 0 到 5 条；语料里没有这一方面时写 - 今天没有记录到这方面的事，那不是条目、不计条数、也不算空段。',
+  // 2026-12-10：第 1、2、3 段也去掉「-」，全段统一用 4 空格缩进。
+  // 用户反馈：「这前面 123 的 - 也不用留着的」——列表符号和段标题挤在一起不好看。
+  '第 1、2、3 段每条单独一行、开头留 4 个半角空格缩进（不用 - 或任何列表符号），一事一条，每段真实事件 0 到 5 条；' +
+    '语料里没有这一方面时写 4 个空格 + 今天没有记录到这方面的事，那不是条目、不计条数、也不算空段。',
   '第 2 段两类都在时「充实：」「收获：」前缀都出现；只有一类时只出现对应的那一个前缀，不新开段。',
   FOURTH_SECTION_RULE,
   '段与段之间空一行；段标题顶格，标题行后不留空行直接接第一条。',
@@ -491,7 +494,9 @@ const RUNTIME_RULES = [
   '语气按用户本人的习惯写：' + USER_VOICE_RULES.join(''),
 ]
 
-const EMPTY_LINE = '- 今天没有记录到这方面的事'
+// 2026-12-10：第 1、2、3 段改用 4 空格缩进替代「-」，空段提示也跟着缩进。
+// 这两个常量的值必须和 RUNTIME_RULES 里的措辞一致，自检的 isFullyEmptyDraft 靠它们识别空段。
+const EMPTY_LINE = '    今天没有记录到这方面的事'
 const EMPTY_THOUGHT = '今天没有记录到可以回看的思考。'
 const NOTICE_THIN_PREFIX = '说明：今日可回溯内容有限，实际覆盖 '
 const NOTICE_EMPTY = '说明：未获取到可总结素材。'
@@ -1578,6 +1583,36 @@ function selfCheck(text, window, alternates = [], options = {}) {
   for (const title of FIXED_TITLES) {
     const hits = lines.filter((line) => line.trim() === title).length
     if (hits !== 1) problems.push(`四段标题「${title}」应恰好出现 1 次，实际 ${hits} 次`)
+  }
+
+  // 第 1、2、3 段的条目格式（2026-12-10 改）：每条一行、4 空格缩进、不用 -。
+  // 用户反馈列表符号和段标题挤在一起不好看，所以和第四段统一成缩进式。
+  for (const sectionTitle of FIXED_TITLES.slice(0, 3)) {
+    const sectionStart = lines.findIndex((line) => line.trim() === sectionTitle)
+    if (sectionStart < 0) continue
+    // 找这一段的原始行（到下一个段标题为止）
+    const rest = lines.slice(sectionStart + 1)
+    const nextTitleAt = rest.findIndex((line) => FIXED_TITLES.includes(line.trim()))
+    const rawBody = (nextTitleAt >= 0 ? rest.slice(0, nextTitleAt) : rest).filter(
+      (line) => line.trim().length > 0,
+    )
+    if (rawBody.length === 0) continue
+
+    const dashLines = rawBody.filter((line) => line.trim().startsWith('- '))
+    if (dashLines.length > 0) {
+      problems.push(
+        `「${sectionTitle}」有 ${dashLines.length} 行用 - 起行：` +
+          '现在改成一事一行、开头留 4 个空格缩进，不用 - 或任何列表符号',
+      )
+    }
+    const noIndent = rawBody.filter(
+      (line) => !/^\s{4}/.test(line) && !line.trim().startsWith('- '),
+    )
+    if (noIndent.length > 0) {
+      problems.push(
+        `「${sectionTitle}」有 ${noIndent.length} 行没有 4 个空格缩进：每条事件开头都要留 4 个半角空格`,
+      )
+    }
   }
 
   // 第 4 段换行写之后仍然不能用 - 起行，否则和一、二、三段混形。

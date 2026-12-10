@@ -13,6 +13,7 @@ settings.json
 diag-*.mjs
 unclip.mjs
 probe-*.mjs
+migrate-*.mjs
 
 # 编辑器 / 系统
 .DS_Store

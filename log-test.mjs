@@ -14,13 +14,13 @@ const dir = () => mkdtemp(path.join(tmpdir(), 'ds-log-'))
 const SAMPLE = [
   '每日总结 · 2026-10-27（周二，本地时区，统计区间 00:00–24:00（进行中，截至 16:40））',
   '1.我觉得开心的事',
-  '- 把日志自动落盘接上了',
+  '    把日志自动落盘接上了',
   '',
   '2.我觉得充实的事（+ 我觉得有收获的事）',
-  '- 充实：写了一个能识别多种日期格式的写入器',
+  '    充实：写了一个能识别多种日期格式的写入器',
   '',
   '3.可能需要改进的事',
-  '- 还没覆盖"文件被别的程序占用"',
+  '    还没覆盖"文件被别的程序占用"',
   '',
   '4.今日份思考',
   '    先把已有格式读准，再动手写。',
@@ -95,7 +95,7 @@ const SAMPLE = [
   assert.ok(content.includes('2026.10.25'), '前一天必须还在')
   assert.ok(content.includes('2026.10.28'), '后一天必须还在')
   assert.ok(!content.includes('- 旧版本'), '当天旧内容应被替换掉')
-  assert.ok(content.includes('- 把日志自动落盘接上了'), '当天应是新内容')
+  assert.ok(content.includes('    把日志自动落盘接上了'), '当天应是新内容')
   assert.ok(content.indexOf('2026.10.27') < content.indexOf('2026.10.28'), '日期顺序不能乱')
 }
 
@@ -158,7 +158,7 @@ const SAMPLE = [
   const content = await readFile(logPath, 'utf8')
   assert.ok(content.includes('2026.10.26'), '原有内容保留')
   assert.ok(content.includes('2026.10.27'), '新的一天已写入')
-  assert.ok(content.includes('- 把日志自动落盘接上了'), '正文内容已写入')
+  assert.ok(content.includes('    把日志自动落盘接上了'), '正文内容已写入')
 }
 
 // 10) 端到端：同一天再次自检 → 默认不重复写（文件只多一份）

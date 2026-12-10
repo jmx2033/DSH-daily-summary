@@ -378,13 +378,13 @@ const autoCheck = await autoTools.get('daily_summary_selfcheck').execute({ text:
   autoRes.headline,
   '',
   '1.我觉得开心的事',
-  '- 自动化跑通了。',
+  '    自动化跑通了。',
   '',
   '2.我觉得充实的事（+ 我觉得有收获的事）',
-  '- 充实：定时与自检都接上了。',
+  '    充实：定时与自检都接上了。',
   '',
   '3.可能需要改进的事',
-  '- 今天没有记录到这方面的事',
+  '    今天没有记录到这方面的事',
   '',
   '4.今日份思考',
   '    能自动的就不该留给模型记。',
@@ -406,13 +406,13 @@ const good = [
   res.headline,
   '',
   '1.我觉得开心的事',
-  '- 把插件写完了，两个工具都注册上了。',
+  '    把插件写完了，两个工具都注册上了。',
   '',
   '2.我觉得充实的事（+ 我觉得有收获的事）',
-  '- 充实：一天里把设计和实现串通了。',
+  '    充实：一天里把设计和实现串通了。',
   '',
   '3.可能需要改进的事',
-  '- 有一处权限被拒；下一步先看沙箱策略。',
+  '    有一处权限被拒；下一步先看沙箱策略。',
   '',
   '4.今日份思考',
   '    规则能照着走通，才算写完。',
@@ -649,6 +649,30 @@ assert.equal(
   true,
   `无思考的降级句不该因缩进被拦：${JSON.stringify(declinedCheck.problems)}`,
 )
+
+// 第 1、2、3 段也不能用 - 起行（2026-12-10 改：统一成 4 空格缩进）
+const dashInFirst = good.replace(
+  '    把插件写完了，两个工具都注册上了。',
+  '- 把插件写完了，两个工具都注册上了。',
+)
+const dashFirstCheck = await tools
+  .get('daily_summary_selfcheck')
+  .execute({ text: dashInFirst }, {})
+assert.equal(dashFirstCheck.ok, false, '第 1 段用 - 起行应被判不合格')
+assert.ok(
+  dashFirstCheck.problems.some((p) => p.includes('用 - 起行')),
+  JSON.stringify(dashFirstCheck.problems),
+)
+
+// 第 1-3 段没缩进也要判不合格
+const noIndentFirst = good.replace(
+  '    把插件写完了，两个工具都注册上了。',
+  '把插件写完了，两个工具都注册上了。',
+)
+const noIndentFirstCheck = await tools
+  .get('daily_summary_selfcheck')
+  .execute({ text: noIndentFirst }, {})
+assert.equal(noIndentFirstCheck.ok, false, '第 1 段没缩进应被判不合格')
 
 // 均匀采样：必须覆盖首尾，不能等价于"只取最后 N 条"
 // （2026-10-31 实测：某会话当天 133 条用户消息只进来最后 8 条，上午中午全丢）
