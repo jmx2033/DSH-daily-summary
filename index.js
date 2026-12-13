@@ -113,8 +113,10 @@ const DEFAULT_STATE_FILE = path.join(homedir(), '.dsh', 'daily-summary', 'state.
  * （`DELETE FROM persisted_sessions / persisted_docs`），插件再取数就看不到那些会话了。
  * 已经写进 `日志.txt` 的总结不受影响，但「当天还没产出总结就先删了对话」会永久丢素材。
  * 所以每次取数把素材另存一份 JSON，留 3 天，用来应对误删。
+ *
+ * 快照目录不再硬编码：默认从 stateFile 所在目录派生成 `snapshots/`，
+ * 生产环境即 `~/.dsh/daily-summary/snapshots`。这样测试传临时 stateFile 就自动隔离。
  */
-const DEFAULT_SNAPSHOT_DIR = path.join(homedir(), '.dsh', 'daily-summary', 'snapshots')
 /** 快照留存天数：超过这个天数的快照在下次取数时清掉。 */
 const SNAPSHOT_RETENTION_DAYS = 3
 
@@ -947,6 +949,22 @@ function buildSessionPayload(item, { quota, maxEventsPerKind, snippetChars }) {
  */
 async function writeSnapshot(dir, date, sources) {
   const target = path.join(dir, `${date}.json`)
+
+  // 2026-12-13 修：取数失败的结果不能覆盖同日已有的有效快照。
+  // 原来无条件写：先成功取到 800KB 素材、再取数失败，快照就被空数组 + 错误信息
+  // 整个替换掉，那份素材再也找不回来（快照存在的唯一意义就是「删了对话还能补」）。
+  if (sources && sources.error) {
+    try {
+      const existing = JSON.parse(await readFile(target, 'utf8'))
+      const existingValid = existing?.sources && !existing.sources.error
+      if (existingValid) {
+        return { written: false, path: target, pruned: 0, skipped: 'existing-valid' }
+      }
+    } catch {
+      // 没有旧快照、或旧快照读不出：照常写入这次的失败结果，便于事后排查
+    }
+  }
+
   let pruned = 0
   try {
     await mkdir(dir, { recursive: true })
@@ -1416,7 +1434,41 @@ const trimTrailingEmpty = (lines) => {
  *   打开 `logOverwrite` 才整块替换。
  * - 没有：追加到文件末尾，沿用现有格式（日期行 + 空行 + 四段）。
  */
+/**
+ * 按文件路径串行化的写队列。
+ *
+ * 2026-12-13 修：`writeDailyLog` 与几个 `apply*Setting` 都是「读文件 → 改 → 写回」。
+ * 两个调用并发时，后写的会把前一个的改动整段覆盖掉（两天同时补记 → 只留一份；
+ * 日志路径与归档设置同时改 → 丢一项）。原子替换只能防半写，防不了丢更新，
+ * 所以按路径排队：同一文件上的读改写必须串行。
+ *
+ * 队列键用 path.resolve 归一化，避免 `a/b` 与 `a/../a/b` 被当成两个键。
+ * 前一个任务失败不影响后面的（用 then(task, task) 让失败也继续）。
+ */
+const fileWriteQueues = new Map()
+
+function withFileQueue(filePath, task) {
+  const key = path.resolve(String(filePath))
+  const previous = fileWriteQueues.get(key) ?? Promise.resolve()
+  const run = previous.then(task, task)
+  // 存「已结算」的版本，避免把失败状态传给下一个任务
+  const settled = run.then(
+    () => {},
+    () => {},
+  )
+  fileWriteQueues.set(key, settled)
+  settled.then(() => {
+    // 队列跑空就删掉，别让 Map 一直长
+    if (fileWriteQueues.get(key) === settled) fileWriteQueues.delete(key)
+  })
+  return run
+}
+
 async function writeDailyLog({ file, date, text, overwrite }) {
+  return withFileQueue(file, () => writeDailyLogInner({ file, date, text, overwrite }))
+}
+
+async function writeDailyLogInner({ file, date, text, overwrite }) {
   // 防御：路径指向目录时明确拒绝，而不是让 readFile 抛 EISDIR 出去。
   // （上游 resolveLogTarget 已会把目录退化成具体文件，这里是最后一道。）
   try {
@@ -1558,10 +1610,16 @@ function isFullyEmptyDraft(text) {
     .filter(Boolean)
   if (lines.length === 0) return true
   const emptyMarkers = ['今天没有记录到这方面的事', '今天没有记录到可以回看的思考']
-  // 抬头、四个段标题、以及「今天没有记录到…」这类空话之外，只要还有别的字就算非空。
+  // 抬头、四个段标题、「今天没有记录到…」这类空话、以及「说明：…」降级声明之外，
+  // 只要还有别的字就算非空。
+  //
+  // 2026-12-13 修：原来漏了「说明：」行。取数失败时工具会要求模型补一句
+  // 「说明：未获取到可总结素材。」，这行被当成实质内容，于是全空稿被判定为非空、
+  // 标了已交付，当天再也不能重跑 —— 正是 1.12.0 想防的那个坑，只防住了一半。
   const substance = lines.filter((line) => {
     if (line.startsWith('每日总结')) return false
     if (FIXED_TITLES.includes(line)) return false
+    if (line.startsWith('说明：')) return false
     if (emptyMarkers.some((marker) => line.includes(marker))) return false
     return true
   })
@@ -1795,10 +1853,13 @@ async function readSettings(settingsFile) {
 
 /** 只改日志落盘这两项，其余设置原样保留。`''` 表示回到自动探测。 */
 async function applyLogSetting(settingsFile, logFile, overwrite) {
-  const current = await readState(settingsFile)
-  const next = { ...current, logFile: logFile && logFile.trim() ? logFile.trim() : null }
-  if (typeof overwrite === 'boolean') next.logOverwrite = overwrite
-  return writeState(settingsFile, next)
+  // 走队列：与 applyArchivedSetting / applyTuningSetting 并发时不能互相覆盖
+  return withFileQueue(settingsFile, async () => {
+    const current = await readState(settingsFile)
+    const next = { ...current, logFile: logFile && logFile.trim() ? logFile.trim() : null }
+    if (typeof overwrite === 'boolean') next.logOverwrite = overwrite
+    return writeState(settingsFile, next)
+  })
 }
 
 /**
@@ -1808,10 +1869,12 @@ async function applyLogSetting(settingsFile, logFile, overwrite) {
  * 关掉（`false`）时取数与设置页候选都会跳过 `archivedSessionIds` 里的会话。
  */
 async function applyArchivedSetting(settingsFile, includeArchived) {
-  const current = await readState(settingsFile)
-  return writeState(settingsFile, {
-    ...current,
-    includeArchived: includeArchived === true,
+  return withFileQueue(settingsFile, async () => {
+    const current = await readState(settingsFile)
+    return writeState(settingsFile, {
+      ...current,
+      includeArchived: includeArchived === true,
+    })
   })
 }
 
@@ -1823,19 +1886,21 @@ async function applyArchivedSetting(settingsFile, includeArchived) {
  *   - errors：{ 键: 错误文案 }，列出越界/非法的项
  */
 async function applyTuningSetting(settingsFile, adjustment) {
-  const current = await readState(settingsFile)
-  const prevTuning = current[TUNING_KEY]
-  const merged = {
-    ...(typeof prevTuning === 'object' && prevTuning !== null && !Array.isArray(prevTuning) ? prevTuning : {}),
-    ...adjustment,
-  }
-  // 若 autoDelayGraceHours 被改过，同步更新毫秒字段；用户偏好小时，毫秒只是内部镜像。
-  const saved = Object.keys(adjustment).length > 0
-  if (saved) {
-    const next = { ...current, [TUNING_KEY]: merged }
-    await writeState(settingsFile, next)
-  }
-  return { saved, tuning: merged }
+  return withFileQueue(settingsFile, async () => {
+    const current = await readState(settingsFile)
+    const prevTuning = current[TUNING_KEY]
+    const merged = {
+      ...(typeof prevTuning === 'object' && prevTuning !== null && !Array.isArray(prevTuning) ? prevTuning : {}),
+      ...adjustment,
+    }
+    // 若 autoDelayGraceHours 被改过，同步更新毫秒字段；用户偏好小时，毫秒只是内部镜像。
+    const saved = Object.keys(adjustment).length > 0
+    if (saved) {
+      const next = { ...current, [TUNING_KEY]: merged }
+      await writeState(settingsFile, next)
+    }
+    return { saved, tuning: merged }
+  })
 }
 
 /**
@@ -2393,11 +2458,33 @@ export function apply(ctx, config = {}) {
         const clockText = normalizeClock(settingsForWindow.scheduleTime) ?? normalizeClock(config.scheduleTime) ?? DEFAULT_SCHEDULE_TIME
         const [hour, minute] = clockText.split(':').map(Number)
         const scheduled = new Date(now.getTime())
+        // setHours(24, 0) 会自动进位到次日 00:00，正好是「24:00 提醒」的语义
         scheduled.setHours(hour, minute, 0, 0)
-        let deltaMs = now.getTime() - scheduled.getTime()
-        if (deltaMs < 0) deltaMs += 24 * 60 * 60 * 1000
+        // 今天这次还没到点 → 现在跑的是昨天那次提醒
+        if (scheduled.getTime() > now.getTime()) {
+          scheduled.setDate(scheduled.getDate() - 1)
+        }
+        const deltaMs = now.getTime() - scheduled.getTime()
         const delayed = deltaMs > tuning.autoDelayGraceMs
-        window = delayed ? catchUpWindow(addDays(now, -1)) : resolveWindow(now, previous, tuning.cutoverHour)
+
+        // 2026-12-13 修：用「提醒原定时刻」而不是 now 去算统计日。
+        //
+        // 原来用 now 算，两个场景都会算错：
+        //   - 23:50 的提醒延到次日 00:30 触发 → resolveWindow(00:30) 走凌晨补记，
+        //     碰巧对了；但 24:00 的提醒延到 04:30 触发 → 04:30 已过日界，
+        //     被当成「今天」，实际该统计的是前一天。
+        //   - 昨天已交付时，01:00 再次自动触发 → resolveWindow 会把 previous
+        //     当成「凌晨切当天」的依据，切到今天，而自动任务应该补昨天。
+        //
+        // 所以这里传 scheduled（提醒原定时刻）、且**不传 previous**：
+        // 「凌晨切当天」是给用户手动说「总结今天」用的例外，自动路径不该复用它。
+        window = resolveWindow(scheduled, undefined, tuning.cutoverHour)
+        // 统计日不是今天，说明补的是已经过完的一天：注记要用「（凌晨补记）」，
+        // 不能写「（进行中，截至 09:00）」——那天早就结束了，写进行中是错的。
+        if (window.date !== formatDate(now)) {
+          window = catchUpWindow(window.dayStart)
+        }
+        if (delayed) window = { ...window, delayed: true }
       } else {
         window = resolveWindow(now, previous, tuning.cutoverHour)
       }
@@ -2445,7 +2532,15 @@ export function apply(ctx, config = {}) {
       // 素材快照：DSH 删除对话会真的删掉会话索引，之后再也读不到那些会话。
       // 这里把本次素材另存一份，留 SNAPSHOT_RETENTION_DAYS 天，用于误删后重跑总结。
       // 写失败不影响本次取数（只影响事后重跑），所以静默降级。
-      const snapshotDir = config.snapshotDir || DEFAULT_SNAPSHOT_DIR
+      //
+      // 2026-12-13 修：原来默认值是硬编码的 DEFAULT_SNAPSHOT_DIR（home 目录）。
+      // 测试只隔离了 stateFile 没隔离快照目录，于是跑 npm test 会把真实用户当天的
+      // 快照覆盖成测试桩（实测 12-13 从 800KB 变成 8.7KB）。改成从 stateFile 的
+      // 所在目录派生：生产环境 stateFile 是 ~/.dsh/daily-summary/state.json，
+      // 派生出来正是 ~/.dsh/daily-summary/snapshots，行为不变；测试传临时 stateFile
+      // 就自动隔离，不会再有「忘了传 snapshotDir」这种事。
+      const snapshotDir =
+        config.snapshotDir || path.join(path.dirname(stateFile), 'snapshots')
       const snapshot = await writeSnapshot(snapshotDir, window.date, sources)
 
       const eventCount = Number.isInteger(input.deliveredEvents) ? Math.max(0, input.deliveredEvents) : undefined
@@ -2622,15 +2717,18 @@ export function apply(ctx, config = {}) {
         if (emptyCheck) {
           result.markedDelivered = false
           result.emptyDraftSkipped = true
-          result.deliveredDate = undefined
           result.message =
             '成稿四段全为「今天没有记录到…」，不记为已交付，也不写日志：' +
-            '这一天可以稍后重跑（conclusion 通常是取数侧临时故障）。'
-        } else {
-          await writeState(stateFile, recordDelivered(state, recorded.date, recorded.dayStart, deliveredBy))
-          result.markedDelivered = true
-          result.deliveredDate = recorded.date
+            '这一天可以稍后重跑（常见原因是取数侧临时故障）。'
+          // 2026-12-13 修：原来这里只设标记不返回，接着往下走写日志的代码。
+          // 空稿一旦写进日志就占了当天的位置，后续有效稿在 logOverwrite=false 时
+          // 会被 writeDailyLog 的 reason:'exists' 挡住，等于用空内容锁死日志。
+          // 另外原来还写了 deliveredDate:undefined，违反插件的无损 JSON 合同。
+          return toLosslessJson(result)
         }
+        await writeState(stateFile, recordDelivered(state, recorded.date, recorded.dayStart, deliveredBy))
+        result.markedDelivered = true
+        result.deliveredDate = recorded.date
 
         // 自动写进日志文件。写失败不能把自检结论翻成失败——
         // 成稿本身是合格的，只是落盘这一步没成，原因如实带回给调用方。

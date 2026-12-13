@@ -374,4 +374,79 @@ const TODAY = '2026-10-20'
   assert.equal(res.window.branch, 'catch-up')
 }
 
+// 11d) 24:00 提醒延到 04:30 才跑：统计的仍应是前一天（2026-12-13 GPT 审查指出）
+//      原来用 now(04:30) 算窗口，04:30 已过 04:00 日界，会被当成「今天」。
+{
+  const state = path.join(await mkdtemp(path.join(tmpdir(), 'ds-auto2400late-')), 'state.json')
+  await writeFile(
+    state,
+    JSON.stringify({
+      lastCompletedDate: '2026-10-19',
+      lastCompletedAt: '2026-10-19T04:00:00.000Z',
+      deliveredDates: ['2026-10-19'],
+    }),
+  )
+  const t = new Map()
+  apply(
+    {
+      tools: { register: (def) => (t.set(def.name, def), () => {}) },
+      get: () => undefined,
+      logger: { warn: () => {} },
+      inject: () => () => {},
+    },
+    {
+      stateFile: state,
+      // 提醒是 24:00（= 21 日 00:00），实际跑到 21 日 04:30
+      clock: () => new Date('2026-10-21T04:30:00+08:00'),
+      scheduleTime: '24:00:00',
+    },
+  )
+  const res = await t.get('daily_summary').execute({ auto: true }, {})
+  assert.equal(
+    res.window.date,
+    '2026-10-20',
+    '24:00 的提醒延到 04:30 触发，仍要统计 10-20，不能算成 10-21',
+  )
+  assert.equal(res.window.branch, 'catch-up', '补的是已结束的一天，应是补记形态')
+  assert.ok(String(res.window.note).includes('凌晨补记'), '注记不能写「进行中」')
+}
+
+// 11e) 昨天已交付、凌晨 01:00 再次自动触发：不能因「凌晨切当天」例外切到今天
+//      「切当天」是给用户手动说「总结今天」用的，自动路径不该复用（2026-12-13 修）
+{
+  const state = path.join(await mkdtemp(path.join(tmpdir(), 'ds-autocutover-')), 'state.json')
+  await writeFile(
+    state,
+    JSON.stringify({
+      lastCompletedDate: '2026-10-20',
+      lastCompletedAt: '2026-10-20T04:00:00.000Z',
+      deliveredDates: ['2026-10-20'],
+    }),
+  )
+  const t = new Map()
+  apply(
+    {
+      tools: { register: (def) => (t.set(def.name, def), () => {}) },
+      get: () => undefined,
+      logger: { warn: () => {} },
+      inject: () => () => {},
+    },
+    {
+      stateFile: state,
+      clock: () => new Date('2026-10-21T01:00:00+08:00'),
+      scheduleTime: '24:00:00',
+    },
+  )
+  const res = await t.get('daily_summary').execute({ auto: true }, {})
+  // 昨天(10-20)已交付 → 自动路径应跳过，而不是切到今天(10-21)再产出一份
+  assert.equal(
+    res.skipped,
+    true,
+    '昨天已交付时自动触发应跳过，不能因「凌晨切当天」例外改成统计今天',
+  )
+  if (!res.skipped) {
+    assert.equal(res.window.date, '2026-10-20', '即便不跳过，统计日也必须是 10-20')
+  }
+}
+
 console.log('branch-test: all assertions passed')

@@ -402,6 +402,61 @@ const badCheck = await badTools.get('daily_summary_selfcheck').execute({ text: '
 assert.equal(badCheck.ok, false)
 assert.equal(badCheck.markedDelivered, undefined, '自检不通过不得标记交付')
 
+// 2026-12-13：全空稿 + 「说明：」降级声明，不得标记交付、不得写日志。
+// 原来说明行被当成实质内容，空稿被标成已交付，当天再也不能重跑。
+{
+  const emptyState = path.join(os.tmpdir(), `daily-summary-empty-${process.pid}.json`)
+  const emptyTools = new Map()
+  apply(makeCtx(emptyTools, { sessionQuery }), { stateFile: emptyState })
+  const emptyRes = await emptyTools.get('daily_summary').execute({}, {})
+  const emptyDraftText = [
+    emptyRes.headline,
+    '',
+    '1.我觉得开心的事',
+    '    今天没有记录到这方面的事',
+    '',
+    '2.我觉得充实的事（+ 我觉得有收获的事）',
+    '    今天没有记录到这方面的事',
+    '',
+    '3.可能需要改进的事',
+    '    今天没有记录到这方面的事',
+    '',
+    '4.今日份思考',
+    '今天没有记录到可以回看的思考。',
+    '',
+    '说明：未获取到可总结素材。',
+  ].join('\n')
+
+  const emptyCheck = await emptyTools
+    .get('daily_summary_selfcheck')
+    .execute({ text: emptyDraftText }, {})
+  assert.equal(emptyCheck.ok, true, '空稿本身语法合格，ok 应为真')
+  assert.notEqual(emptyCheck.markedDelivered, true, '带说明行的空稿不得标记已交付')
+  assert.equal(emptyCheck.emptyDraftSkipped, true, '应标记为跳过交付')
+  assert.ok(
+    !('deliveredDate' in emptyCheck),
+    '不得返回 deliveredDate（含 undefined 也违反无损 JSON）',
+  )
+  assert.ok(emptyCheck.message, '应说明为什么不记交付')
+
+  // 空稿不得写日志：logFile 应该是空或没写
+  const wroteLog = emptyCheck.logFile && emptyCheck.logFile.written === true
+  assert.ok(!wroteLog, `空稿不该写日志，实际 ${JSON.stringify(emptyCheck.logFile)}`)
+
+  // 状态文件里也不该出现这一天
+  let stateAfter = {}
+  try {
+    stateAfter = JSON.parse(await readFile(emptyState, 'utf8'))
+  } catch {
+    stateAfter = {}
+  }
+  const deliveredList = Array.isArray(stateAfter.deliveredDates) ? stateAfter.deliveredDates : []
+  assert.ok(
+    !deliveredList.includes(emptyRes.window.date),
+    '空稿不该写进 deliveredDates',
+  )
+}
+
 const good = [
   res.headline,
   '',

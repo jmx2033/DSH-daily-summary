@@ -601,4 +601,26 @@ const parse = (result) => {
   assert.equal(on.sources.archivedSkipped, 0)
 }
 
+// 2026-12-13：并发改不同设置项不能互相覆盖（原来是「读-改-写」交叉，后写的赢）
+{
+  const dir = await tmpDir()
+  const stateFile = path.join(dir, 'state.json')
+  // 设置写在 settingsFile（与 stateFile 同目录），不是 stateFile 本身
+  const settingsFile = path.join(dir, 'settings.json')
+  const ctx = makeCtx(makeSchedule([]), sessionQuery)
+  apply(ctx, { stateFile, sessionQuery })
+  const settingsTool = ctx.registeredTools.get('daily_summary_settings')
+  assert.ok(settingsTool, '设置工具应已注册')
+
+  // 同时改日志路径与归档开关：两项都必须留下
+  await Promise.all([
+    settingsTool.execute({ action: 'set_log', logFile: 'C:/tmp/concurrent-log.txt' }, {}),
+    settingsTool.execute({ action: 'set_archived', includeArchived: false }, {}),
+  ])
+
+  const saved = JSON.parse(await readFile(settingsFile, 'utf8'))
+  assert.equal(saved.logFile, 'C:/tmp/concurrent-log.txt', '日志路径应保留')
+  assert.equal(saved.includeArchived, false, '归档开关应保留（两项不能互相覆盖）')
+}
+
 console.log('settings-test: all assertions passed')

@@ -306,4 +306,29 @@ const SAMPLE = [
   assert.equal(result.logFile.path, path.join(workspace, '日志.txt'))
 }
 
+// 2026-12-13：并发写同一文件不能丢更新。
+// 两天补记同时落盘时，原来是「读-改-写」交叉，后写的会把前一个整段覆盖。
+{
+  const file = path.join(await dir(), '日志.txt')
+  await writeFile(file, '2026.10.01\n\n1.我觉得开心的事\n    起点\n', 'utf8')
+
+  const dayA = '2026.11.01\n\n1.我觉得开心的事\n    甲日的事\n'
+  const dayB = '2026.11.02\n\n1.我觉得开心的事\n    乙日的事\n'
+
+  // 同时发起，不给中间喘息的机会
+  const [ra, rb] = await Promise.all([
+    writeDailyLog({ file, date: '2026-11-01', text: dayA, overwrite: false }),
+    writeDailyLog({ file, date: '2026-11-02', text: dayB, overwrite: false }),
+  ])
+  assert.equal(ra.written, true, '甲日应写入')
+  assert.equal(rb.written, true, '乙日应写入')
+
+  const content = await readFile(file, 'utf8')
+  assert.ok(content.includes('2026.11.01'), '甲日必须保留（并发不能丢）')
+  assert.ok(content.includes('2026.11.02'), '乙日必须保留（并发不能丢）')
+  assert.ok(content.includes('2026.10.01'), '原有内容必须保留')
+  assert.ok(content.includes('甲日的事'), '甲日正文必须在')
+  assert.ok(content.includes('乙日的事'), '乙日正文必须在')
+}
+
 console.log('log-test: all assertions passed')

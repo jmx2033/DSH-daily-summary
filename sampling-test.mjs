@@ -1,5 +1,5 @@
 import assert from 'node:assert/strict'
-import { mkdtemp, readFile, readdir, writeFile } from 'node:fs/promises'
+import { mkdtemp, readFile, readdir, stat, writeFile } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
 import path from 'node:path'
 import {
@@ -205,6 +205,46 @@ assert.ok(FOURTH_SECTION_MIN_LINES < FOURTH_SECTION_MAX_LINES, '下界应小于�
   assert.ok(SNAPSHOT_RETENTION_DAYS === 3, '留存天数应为 3')
 }
 
+// 2026-12-13：取数失败的结果不得覆盖同日已有的有效快照
+{
+  const dir = await mkdtemp(path.join(tmpdir(), 'daily-summary-snap-keep-'))
+  const mk = (d) => path.join(dir, `${d}.json`)
+
+  // 先写一份有效素材
+  const good = await writeSnapshot(dir, '2026-12-13', {
+    sessions: [{ sessionId: 'real', userMessages: ['真实素材'] }],
+    sessionCount: 1,
+  })
+  assert.equal(good.written, true)
+  const goodSize = (await stat(mk('2026-12-13'))).size
+
+  // 再写一次取数失败的结果
+  const failed = await writeSnapshot(dir, '2026-12-13', {
+    error: '会话列表读不出：boom',
+    sessions: [],
+    sessionCount: 0,
+  })
+  assert.equal(failed.written, false, '失败结果不该覆盖有效快照')
+  assert.equal(failed.skipped, 'existing-valid', '应标记为跳过')
+
+  const after = JSON.parse(await readFile(mk('2026-12-13'), 'utf8'))
+  assert.equal(after.sources.sessionCount, 1, '原素材必须还在')
+  assert.deepEqual(after.sources.sessions[0].userMessages, ['真实素材'])
+  assert.ok(!after.sources.error, '不该写入错误信息')
+  assert.equal((await stat(mk('2026-12-13'))).size, goodSize, '文件大小不变')
+
+  // 但如果此前没有有效快照，失败结果照常写入（便于事后排查）
+  const dir2 = await mkdtemp(path.join(tmpdir(), 'daily-summary-snap-fail-'))
+  const firstFail = await writeSnapshot(dir2, '2026-12-13', {
+    error: 'boom',
+    sessions: [],
+    sessionCount: 0,
+  })
+  assert.equal(firstFail.written, true, '没有旧快照时，失败结果应照常写入')
+  const savedFail = JSON.parse(await readFile(path.join(dir2, '2026-12-13.json'), 'utf8'))
+  assert.equal(savedFail.sources.error, 'boom')
+}
+
 // 14) 运行时规则是单一来源：包含四段结构、口吻定义、用户风格
 {
   const joined = RUNTIME_RULES.join('\n')
@@ -292,6 +332,28 @@ assert.ok(FOURTH_SECTION_MIN_LINES < FOURTH_SECTION_MAX_LINES, '下界应小于�
   assert.equal(isFullyEmptyDraft(hasOneItem), false, '只要有一个实质条目就不是全空')
 
   assert.equal(isFullyEmptyDraft(''), true, '空字符串算全空')
+
+  // 2026-12-13 修：带「说明：」降级声明的全空稿也必须判为全空。
+  // 否则说明行被当成实质内容，空稿被标成已交付，当天再也不能重跑。
+  const emptyWithNotice = `${emptyDraft}\n说明：未获取到可总结素材。`
+  assert.equal(
+    isFullyEmptyDraft(emptyWithNotice),
+    true,
+    '带「说明：」声明的全空稿仍应判为全空',
+  )
+  const emptyWithThinNotice = `${emptyDraft}\n说明：今日可回溯内容有限，实际覆盖 2 个会话。`
+  assert.equal(isFullyEmptyDraft(emptyWithThinNotice), true, '带覆盖声明的全空稿也算全空')
+
+  // 但真有一句实质内容时，带说明行仍应判为非空
+  const realWithNotice = emptyDraft.replace(
+    '- 今天没有记录到这方面的事',
+    '- 修好了取数降级',
+  )
+  assert.equal(
+    isFullyEmptyDraft(`${realWithNotice}\n说明：未获取到可总结素材。`),
+    false,
+    '有实质内容时说明行不该让它变成全空',
+  )
 }
 
 // 18) 显式日期补记：windowForDate 的合法性与边界
