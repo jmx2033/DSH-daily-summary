@@ -28,7 +28,7 @@ function makeCtx(tools, schedule, sessionId) {
     title: '每日总结',
     prompt: '旧提醒词',
     time: '23:00:00.000',
-    timeZone: 'Asia/Shanghai',
+    timeZone: Intl.DateTimeFormat().resolvedOptions().timeZone,
   }
   const schedule = {
     async list() {
@@ -56,7 +56,7 @@ function makeCtx(tools, schedule, sessionId) {
   assert.equal(updates[0].expected, record, '要带上当前记录做乐观并发校验')
   assert.equal(updates[0].change.kind, 'daily')
   assert.equal(updates[0].change.daily.time, '00:00:00', '时间要迁到 24:00')
-  assert.equal(updates[0].change.daily.time_zone, 'Asia/Shanghai')
+  assert.equal(updates[0].change.daily.time_zone, Intl.DateTimeFormat().resolvedOptions().timeZone)
   assert.ok(updates[0].prompt.includes('auto=true'), '提醒词也要跟着升级')
 }
 
@@ -96,7 +96,7 @@ function makeCtx(tools, schedule, sessionId) {
           title: '每日总结',
           prompt: createdPrompt,
           time: `${createdTime}.000`,
-          timeZone: 'Asia/Shanghai',
+          timeZone: Intl.DateTimeFormat().resolvedOptions().timeZone,
         },
       ]
     },
@@ -122,7 +122,7 @@ function makeCtx(tools, schedule, sessionId) {
   const tools = new Map()
   const schedule = {
     async list() {
-      return [{ id: 'x', kind: 'daily', title: '每日总结', prompt: 'p', time: '23:00:00', timeZone: 'Asia/Shanghai' }]
+      return [{ id: 'x', kind: 'daily', title: '每日总结', prompt: 'p', time: '23:00:00', timeZone: Intl.DateTimeFormat().resolvedOptions().timeZone }]
     },
     async create() {
       throw new Error('should not create')

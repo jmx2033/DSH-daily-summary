@@ -49,6 +49,12 @@ assert.ok(chosen.length > 0, '应挑出工具调用')
 assert.ok(writes >= Math.ceil(chosen.length * 0.4), `变更类应占多数，实际 ${writes}/${chosen.length}`)
 assert.ok(chosen.every((t) => t.length <= CLIP_BY_KIND.toolCalls))
 
+// 优先不是上限：另一类不足时，应从尚未选择的优选池补满。
+const allWrites = Array.from({ length: 20 }, (_, i) => `write_file item-${i}`)
+assert.equal(pickToolCalls(allWrites, 10 * CLIP_BY_KIND.toolCalls, CLIP_BY_KIND.toolCalls).length, 10)
+const allTechnical = Array.from({ length: 5 }, (_, i) => `技术方案${i}的根因与接口测试的判断依据。` + '这个结论需要认真记录以便今后回看。'.repeat(4))
+assert.equal(pickThinkingHints([{ reasoning: allTechnical }], 5).length, 5)
+
 // 5) buildSessionPayload：预算模式 vs 旧模式字段一致
 const item = {
   sessionId: 's1',

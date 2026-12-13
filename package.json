@@ -1,6 +1,6 @@
 {
   "name": "@local/dsh-daily-summary",
-  "version": "2.3.0",
+  "version": "2.4.0",
   "type": "module",
   "description": "每日总结：按日界回溯跨会话内容，产出四段式纯文本当日回顾。DSH 插件，含侧边栏横栏与设置页。",
   "license": "MIT",
@@ -30,7 +30,7 @@
     "LICENSE"
   ],
   "scripts": {
-    "test": "node command-test.mjs && node smoke-test.mjs && node boundary-test.mjs && node branch-test.mjs && node schedule-migrate-test.mjs && node settings-test.mjs && node log-test.mjs && node budget-test.mjs && node sampling-test.mjs"
+    "test": "node command-test.mjs && node smoke-test.mjs && node boundary-test.mjs && node branch-test.mjs && node schedule-migrate-test.mjs && node settings-test.mjs && node log-test.mjs && node budget-test.mjs && node sampling-test.mjs && node contract-test.mjs && node host-errors-test.mjs && node --test client-test.mjs"
   },
   "dsh": {
     "bundle": { "patch": "./cordis.patch.yml" },

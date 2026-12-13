@@ -91,6 +91,7 @@ window.__ModuleLoader__.load({
     // React 会卸载重挂、useState 被重置，点击反馈立刻就没了。
     // 所以这里用模块级变量 + 稳定的组件引用（见 apply 里的 register）。
     let activateAction = () => '还没准备好，请重启 DSH 后再试'
+    let activationPending = false
 
     function DailySummaryBar() {
       const [hint, setHint] = React.useState(
@@ -100,23 +101,18 @@ window.__ModuleLoader__.load({
         ),
       )
 
-      const onClick = () => {
-        const settle = (value) => {
-          if (typeof value === 'string' && value) setHint(value)
-        }
+      const onClick = async () => {
+        if (activationPending) return
+        activationPending = true
         // 先给即时反馈：命令是异步的，不先置状态用户会以为没反应。
         setHint(T('正在触发生成…', 'Starting…'))
         try {
-          const next = activateAction()
-          if (next && typeof next.then === 'function') {
-            next.then(settle, (error) =>
-              setHint(T('失败：', 'Failed: ') + (error && error.message ? error.message : error)),
-            )
-          } else {
-            settle(next)
-          }
+          const next = await activateAction()
+          if (typeof next === 'string' && next) setHint(next)
         } catch (error) {
           setHint(T('点击出错：', 'Click error: ') + (error && error.message ? error.message : error))
+        } finally {
+          activationPending = false
         }
       }
 
@@ -187,6 +183,14 @@ window.__ModuleLoader__.load({
       const [tuning, setTuning] = React.useState({})
       const [status, setStatus] = React.useState('')
       const [busy, setBusy] = React.useState(false)
+      const [loadAttempt, setLoadAttempt] = React.useState(0)
+      const mounted = React.useRef(true)
+      const saving = React.useRef(false)
+
+      React.useEffect(() => {
+        mounted.current = true
+        return () => { mounted.current = false }
+      }, [])
 
       const adopt = (next) => {
         setPayload(next)
@@ -215,44 +219,52 @@ window.__ModuleLoader__.load({
 
       React.useEffect(() => {
         let alive = true
+        setFailure('')
         if (!settingsActions) {
           setFailure(
             T('还没有准备好，请重启 DSH 后再试', 'Not ready yet — restart DSH and try again'),
           )
           return undefined
         }
-        settingsActions.load().then(
-          (next) => {
-            if (alive) adopt(next)
-          },
-          (error) => {
-            if (alive) setFailure(String((error && error.message) || error))
-          },
-        )
+        settingsActions.load().then((next) => {
+          if (alive) adopt(next)
+        }).catch((error) => {
+          if (alive) setFailure(String((error && error.message) || error))
+        })
         return () => {
           alive = false
         }
-      }, [])
+      }, [loadAttempt])
 
-      const onSave = () => {
-        if (!settingsActions || busy) return
+      const onSave = async () => {
+        if (!settingsActions || saving.current) return
+        saving.current = true
         setBusy(true)
         setStatus(T('保存中…', 'Saving…'))
-        settingsActions.save({ time, target, log: logFile, tuning, includeArchived }).then(
-          (next) => {
+        try {
+          const next = await settingsActions.save({ time, target, log: logFile, tuning, includeArchived })
+          if (mounted.current) {
             adopt(next)
             setStatus(T('已保存，立即生效', 'Saved — active now'))
-            setBusy(false)
-          },
-          (error) => {
+          }
+        } catch (error) {
+          if (mounted.current) {
             setStatus(T('保存失败：', 'Save failed: ') + String((error && error.message) || error))
-            setBusy(false)
-          },
-        )
+          }
+        } finally {
+          saving.current = false
+          if (mounted.current) setBusy(false)
+        }
       }
 
       if (failure) {
-        return h('div', { style: FIELD.hint }, failure)
+        return h('div', { style: FIELD.hint }, [
+          h('div', { key: 'error' }, failure),
+          h('button', {
+            key: 'retry', type: 'button', style: FIELD.primary,
+            onClick: () => setLoadAttempt((attempt) => attempt + 1),
+          }, T('重试', 'Retry')),
+        ])
       }
       if (!payload) {
         return h('div', { style: FIELD.hint }, T('读取设置中…', 'Loading…'))
@@ -344,6 +356,7 @@ window.__ModuleLoader__.load({
             h('input', {
               key: 'input',
               type: 'number',
+              disabled: busy,
               min: range.min,
               max: range.max,
               step: range.step,
@@ -387,6 +400,7 @@ window.__ModuleLoader__.load({
           h('input', {
             key: 'input',
             type: 'time',
+            disabled: busy,
             step: 60,
             value: time,
             style: FIELD.control,
@@ -415,6 +429,7 @@ window.__ModuleLoader__.load({
             'select',
             {
               key: 'select',
+              disabled: busy,
               value: target,
               style: FIELD.control,
               onChange: (event) => {
@@ -454,6 +469,7 @@ window.__ModuleLoader__.load({
           h('input', {
             key: 'input',
             type: 'text',
+            disabled: busy,
             value: logFile,
             placeholder: T(
               '留空＝自动探测（日志.txt）；也可填绝对路径',
@@ -497,6 +513,7 @@ window.__ModuleLoader__.load({
               h('input', {
                 key: 'input',
                 type: 'checkbox',
+                disabled: busy,
                 checked: includeArchived,
                 onChange: (event) => {
                   setIncludeArchived(event.target.checked)
@@ -623,7 +640,7 @@ window.__ModuleLoader__.load({
 
         // 设置页走同一条命令通道（commands.execute），不另开 RPC：
         // 「一条操作、多个调用方」——设置页、斜杠命令、agent 工具共用 Host 侧 reconcileReminders。
-        const runSettingsCommand = (line) => {
+        const runSettingsCommand = async (line) => {
           const sessionId = currentSessionId()
           const execute = ctx.remote?.commands?.execute
           if (!sessionId) {
@@ -634,20 +651,34 @@ window.__ModuleLoader__.load({
           if (typeof execute !== 'function') {
             throw new Error(T('命令通道不可用，请重启 DSH', 'Command channel unavailable — restart DSH'))
           }
-          return Promise.resolve(execute(sessionId, line, [])).then((result) => {
-            if (!result || result.ok === false) {
-              const code = result && result.error && (result.error.code || result.error.message)
-              throw new Error(code || T('未知原因', 'unknown reason'))
-            }
-            if (result.value === undefined) {
-              throw new Error(`/${SETTINGS_COMMAND} 未注册，请重启 DSH`)
-            }
-            const inner = result.value.result
-            if (!inner || inner.kind === 'error') {
-              throw new Error((inner && inner.text) || T('执行出错', 'command failed'))
-            }
-            return JSON.parse(inner.text)
-          })
+          const result = await execute(sessionId, line, [])
+          if (!result || result.ok === false) {
+            const code = result && result.error && (result.error.code || result.error.message)
+            throw new Error(code || T('未知原因', 'unknown reason'))
+          }
+          if (result.value === undefined) {
+            throw new Error(`/${SETTINGS_COMMAND} 未注册，请重启 DSH`)
+          }
+          const inner = result.value.result
+          if (!inner || inner.kind === 'error') {
+            throw new Error((inner && inner.text) || T('执行出错', 'command failed'))
+          }
+          const payload = JSON.parse(inner.text)
+          if (!payload || typeof payload !== 'object' || Array.isArray(payload)) {
+            throw new Error(T('设置响应结构无效', 'Invalid settings payload'))
+          }
+          const report = payload.report || {}
+          const errors = Array.isArray(report.errors) ? report.errors : []
+          if (payload.ok === false || report.ok === false || errors.length || report.persisted === false) {
+            throw new Error(
+              errors.join('；') || report.error || payload.error ||
+              T('设置保存或提醒同步失败', 'Settings persistence or reminder sync failed'),
+            )
+          }
+          if (typeof payload.timeRaw !== 'string' || !Array.isArray(payload.candidates) || !Array.isArray(payload.reminders)) {
+            throw new Error(T('设置响应结构无效', 'Invalid settings payload'))
+          }
+          return payload
         }
 
         settingsActions = {

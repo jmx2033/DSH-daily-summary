@@ -41,4 +41,17 @@ assert.ok(CLIP_BY_KIND.user > CLIP_BY_KIND.toolCalls)
 assert.ok(CLIP_BY_KIND.toolErrors > CLIP_BY_KIND.toolCalls)
 assert.equal(DEFAULT_CHAR_BUDGET, 400_000)
 
+// 封顶后余量应分给未封顶者，而不是回分给已经封顶的会话。
+assert.ok(BUDGET - sum(alloc) < many.length, `不应闲置可分配预算，实际 ${sum(alloc)}`)
+let seed = 20261213
+const random = () => ((seed = (Math.imul(seed, 1664525) + 1013904223) >>> 0) / 4294967296)
+for (let run = 0; run < 1000; run++) {
+  const count = 1 + Math.floor(random() * 200)
+  const budget = 50000 + Math.floor(random() * 1950000)
+  const items = Array.from({ length: count }, (_, i) => ({ sessionId: `f${i}`, rawChars: Math.floor(random() * 1e6) }))
+  const shares = allocateBudget(items, budget)
+  assert.ok([...shares.values()].every(n => Number.isInteger(n) && n >= 0 && n <= Math.max(budget / count, budget * 0.25)))
+  assert.ok(sum(shares) <= budget)
+  assert.ok(budget - sum(shares) < count, `不应丢失封顶余量 ${budget - sum(shares)}`)
+}
 console.log('budget-test: all assertions passed')

@@ -159,7 +159,7 @@ async function readArchivedSessionIds(file = DEFAULT_STORAGE_FILE) {
  * 00:00 落进凌晨分支，正好统计"刚刚结束的那一天"（catch-up，注记「凌晨补记」）。
  */
 const DEFAULT_SCHEDULE_TIME = '00:00:00'
-const DEFAULT_SCHEDULE_TZ = 'Asia/Shanghai'
+const DEFAULT_SCHEDULE_TZ = Intl.DateTimeFormat().resolvedOptions().timeZone || 'UTC'
 /**
  * 自动路径判定"这次投递是不是迟到"的宽限。
  *
@@ -239,6 +239,7 @@ function sanitizeTuningField(name, value) {
   const range = TUNING_RANGES[name]
   if (!range) return undefined
   const num = Number(value)
+  if (name === 'charBudget' && num === 0) return 0
   if (!Number.isFinite(num) || Number.isNaN(num)) return undefined
   const rounded = Number.isInteger(range.step) ? Math.round(num) : Math.round(num * 100) / 100
   if (rounded < range.min || rounded > range.max) return undefined
@@ -271,7 +272,7 @@ function resolveTuning(config = {}, tuning = {}) {
       candidate = tuning[key] ?? config[key]
     }
     const sanitized = sanitizeTuningField(key, candidate ?? def)
-    base[key] = sanitized === undefined ? def : sanitized
+    base[key] = sanitized ?? sanitizeTuningField(key, key === 'autoDelayGraceHours' ? (config.autoDelayGraceMs !== undefined ? config.autoDelayGraceMs / 3600000 : config.autoDelayGraceHours) : config[key]) ?? def
   }
   return {
     ...base,
@@ -427,7 +428,7 @@ const FOURTH_SECTION_RULE =
 const SPEAKER_LEGEND = {
   '我': '读这份总结的本机用户本人 —— 素材里 userMessages 的内容',
   '她/他': '会话里的助手（小肥鱼等），素材里 assistantSummaries / toolCalls / reasoning 的内容',
-  '你': '不要用。全文只写「我」和「她/他」；若想说「用户对助手做了什么」，用「我让他……」而不是「你……」',
+  '你': '可以用于正常口语，但不能把「你」当用户本人、「我」当助手；用户对助手做了什么要写「我让他……」。',
 }
 
 /**
@@ -632,7 +633,7 @@ function windowForDate(dateText, now, cutoverHour = DEFAULT_CUTOVER_HOUR) {
   const base = catchUpWindow(dayStart)
   // 若指定的就是「今天」，按日界规则给出准确注记（进行中，截至 HH:MM），而不是补记形态。
   if (formatDate(dayStart) === formatDate(now)) {
-    return resolveWindow(now, undefined, cutoverHour)
+    return resolveWindow(now, undefined, 0)
   }
   return base
 }
@@ -693,30 +694,32 @@ function allocateBudget(sessions, budget) {
   const restTotal = total - eachFloor * count
 
   const out = new Map()
-  const leftovers = []
   for (const item of list) {
     const raw = Math.max(0, Number(item.rawChars) || 0)
     const weight = rawSum > 0 ? raw / rawSum : 1 / count
     const ideal = eachFloor + restTotal * weight
     const share = Math.min(ideal, cap)
-    if (ideal > cap) leftovers.push({ item, unused: ideal - cap })
     out.set(item.sessionId, Math.max(0, Math.floor(share)))
   }
 
-  // 被上限截掉的额度按权重再分一轮，避免预算白空着；仍受 cap 约束。
-  if (leftovers.length > 0) {
-    const unusedTotal = leftovers.reduce((sum, entry) => sum + entry.unused, 0)
-    const leftoverRaw = leftovers.reduce(
-      (sum, entry) => sum + Math.max(0, Number(entry.item.rawChars) || 0),
-      0,
-    )
-    for (const entry of leftovers) {
-      const raw = Math.max(0, Number(entry.item.rawChars) || 0)
-      const weight = leftoverRaw > 0 ? raw / leftoverRaw : 1 / leftovers.length
-      const current = out.get(entry.item.sessionId) || 0
-      const extra = Math.min(current + unusedTotal * weight, cap) - current
-      if (extra > 0) out.set(entry.item.sessionId, Math.floor(current + extra))
+  // 截下来的额度只能分给未封顶者；每轮重算权重以释放再次封顶的余量。
+  let remaining = Math.floor(total) - [...out.values()].reduce((sum, value) => sum + value, 0)
+  while (remaining > 0) {
+    const eligible = list.filter((item) => out.get(item.sessionId) < Math.floor(cap))
+    if (eligible.length === 0) break
+    const weights = eligible.map((item) => Math.max(0, Number(item.rawChars) || 0))
+    const weightSum = weights.reduce((sum, value) => sum + value, 0)
+    const roundBudget = remaining
+    let distributed = 0
+    for (const [index, item] of eligible.entries()) {
+      const current = out.get(item.sessionId)
+      const weight = weightSum > 0 ? weights[index] / weightSum : 1 / eligible.length
+      const extra = Math.min(Math.floor(roundBudget * weight), Math.floor(cap) - current, remaining)
+      out.set(item.sessionId, current + extra)
+      remaining -= extra
+      distributed += extra
     }
+    if (distributed === 0) break
   }
   return out
 }
@@ -812,6 +815,7 @@ function pickToolCalls(list, quotaChars, clipLen, cap = MAX_EVENTS_HARD_CAP) {
   const preferredQuota = Math.min(preferred.length, Math.ceil(count * 0.6))
   const chosen = new Set(sampleEvenly(preferred, preferredQuota))
   for (const index of sampleEvenly(rest, count - chosen.size)) chosen.add(index)
+  for (const index of sampleEvenly(preferred.filter((index) => !chosen.has(index)), count - chosen.size)) chosen.add(index)
   return [...chosen].sort((a, b) => a - b).map((index) => clip(list[index], clipLen))
 }
 
@@ -869,6 +873,7 @@ function pickThinkingHints(entries, limit = 5) {
   const picked = [
     ...techFirst.sort((a, b) => b.score - a.score).slice(0, techQuota),
     ...rest.sort((a, b) => b.score - a.score),
+    ...techFirst.slice(techQuota),
   ].slice(0, limit)
   return picked.map((item) => clip(item.text, 220))
 }
@@ -891,6 +896,7 @@ function buildSessionPayload(item, { quota, maxEventsPerKind, snippetChars }) {
 
   const payload = {
     sessionId: item.sessionId,
+    title: null,
     isCurrent: item.isCurrent,
     cwd: item.cwd,
     live: item.live,
@@ -1144,7 +1150,7 @@ async function collectSources(query, window, options, selfSessionId) {
     let firstInWindow = Infinity
     let lastInWindow = -Infinity
     for (const event of events) {
-      if (event.time >= from && event.time < to) {
+      if (Number.isFinite(event?.time) && event.time >= from && event.time < to) {
         if (event.time < firstInWindow) firstInWindow = event.time
         if (event.time > lastInWindow) lastInWindow = event.time
       }
@@ -1163,7 +1169,7 @@ async function collectSources(query, window, options, selfSessionId) {
     }
 
     for (const event of events) {
-      if (event.time < from || event.time >= to) continue
+      if (!Number.isFinite(event?.time) || event.time < from || event.time >= to) continue
       const data = event.data ?? {}
       switch (event.type) {
         case 'user/message': {
@@ -1632,101 +1638,39 @@ function selfCheck(text, window, alternates = [], options = {}) {
   const candidates = [window, ...alternates]
   const firstLine = (lines[0] || '').trim()
   const matched = candidates.find((w) => formatHeadline(w) === firstLine) ?? window
-  const headline = formatHeadline(window)
+  const headline = formatHeadline(matched)
 
   if (!candidates.some((w) => formatHeadline(w) === firstLine)) {
     problems.push(`抬头第一行必须是：${headline}`)
   }
 
-  for (const title of FIXED_TITLES) {
+  const positions = FIXED_TITLES.map((title) => lines.findIndex((line) => line.trim() === title))
+  for (const [index, title] of FIXED_TITLES.entries()) {
     const hits = lines.filter((line) => line.trim() === title).length
     if (hits !== 1) problems.push(`四段标题「${title}」应恰好出现 1 次，实际 ${hits} 次`)
+    if (positions[index] >= 0 && lines[positions[index]] !== title) problems.push(`段标题「${title}」必须顶格`)
+    if (index > 0 && positions[index] <= positions[index - 1]) problems.push('四段标题必须按固定顺序出现')
   }
-
-  // 第 1、2、3 段的条目格式（2026-12-10 改）：每条一行、4 空格缩进、不用 -。
-  // 用户反馈列表符号和段标题挤在一起不好看，所以和第四段统一成缩进式。
-  for (const sectionTitle of FIXED_TITLES.slice(0, 3)) {
-    const sectionStart = lines.findIndex((line) => line.trim() === sectionTitle)
-    if (sectionStart < 0) continue
-    // 找这一段的原始行（到下一个段标题为止）
-    const rest = lines.slice(sectionStart + 1)
-    const nextTitleAt = rest.findIndex((line) => FIXED_TITLES.includes(line.trim()))
-    const rawBody = (nextTitleAt >= 0 ? rest.slice(0, nextTitleAt) : rest).filter(
-      (line) => line.trim().length > 0,
-    )
-    if (rawBody.length === 0) continue
-
-    const dashLines = rawBody.filter((line) => line.trim().startsWith('- '))
-    if (dashLines.length > 0) {
-      problems.push(
-        `「${sectionTitle}」有 ${dashLines.length} 行用 - 起行：` +
-          '现在改成一事一行、开头留 4 个空格缩进，不用 - 或任何列表符号',
-      )
+  const requestedMin = options.minThinkingSentences
+  const validMin = requestedMin === undefined || (Number.isInteger(requestedMin) && requestedMin >= 1 && requestedMin <= FOURTH_SECTION_MAX_LINES)
+  if (!validMin) problems.push(`minThinkingSentences 必须是 1 到 ${FOURTH_SECTION_MAX_LINES} 的整数`)
+  const min = validMin && requestedMin !== undefined ? requestedMin : FOURTH_SECTION_MIN_LINES
+  for (const [index, title] of FIXED_TITLES.entries()) {
+    const start = positions[index]
+    if (start < 0) continue
+    const next = positions[index + 1]
+    const body = lines.slice(start + 1, next > start ? next : lines.length).filter((line) => line.trim() && !line.startsWith('说明：'))
+    if (body.length === 0) {
+      problems.push(`「${title}」没有正文：无素材时写对应的空段提示`)
+      continue
     }
-    const noIndent = rawBody.filter(
-      (line) => !/^\s{4}/.test(line) && !line.trim().startsWith('- '),
-    )
-    if (noIndent.length > 0) {
-      problems.push(
-        `「${sectionTitle}」有 ${noIndent.length} 行没有 4 个空格缩进：每条事件开头都要留 4 个半角空格`,
-      )
-    }
-  }
-
-  // 第 4 段换行写之后仍然不能用 - 起行，否则和一、二、三段混形。
-  {
-    const fourthTitle = FIXED_TITLES[FIXED_TITLES.length - 1]
-    const fourthStart = lines.findIndex((line) => line.trim() === fourthTitle)
-    if (fourthStart >= 0) {
-      const bodyLines = lines
-        .slice(fourthStart + 1)
-        .map((line) => line.trim())
-        .filter(Boolean)
-      if (bodyLines.some((line) => line.startsWith('- '))) {
-        problems.push('第 4 段不用 - 起行：每个思考点直接写一句，靠换行区分')
-      }
-
-      // 缩进检查（2026-12-09）：每个思考点开头要留 4 个空格，和段标题在视觉上分开。
-      // 只看原始行（不 trim），否则缩进信息就丢了。
-      const rawBody = lines.slice(fourthStart + 1).filter((line) => line.trim().length > 0)
-      const declinedHere = rawBody.some((line) => line.includes('今天没有记录到可以回看的思考'))
-      if (!declinedHere && rawBody.length > 0) {
-        const noIndent = rawBody.filter((line) => !/^\s{4}/.test(line))
-        if (noIndent.length > 0) {
-          problems.push(
-            `第 4 段有 ${noIndent.length} 行没有 4 个空格缩进：每个思考点开头都要留 4 个半角空格，` +
-              '这样和段标题分开、读起来清爽。例：\n    这一行开头有 4 个空格',
-          )
-        }
-      }
-    }
-  }
-
-  // 第 4 段句数下界：素材里确实有可回看的思考时（thinkingAvailable），
-  // 只写一句就算不合格 —— 这是「明明有好几点却只写一个」的机检兜底。
-  if (options.thinkingAvailable === true) {
-    const min = Number.isInteger(options.minThinkingSentences)
-      ? options.minThinkingSentences
-      : FOURTH_SECTION_MIN_LINES
-    const fourthTitle = FIXED_TITLES[FIXED_TITLES.length - 1]
-    const start = lines.findIndex((line) => line.trim() === fourthTitle)
-    if (start >= 0) {
-      const body = lines.slice(start + 1).join('\n').trim()
-      const declined = body.includes('今天没有记录到可以回看的思考')
-      if (!declined) {
-        // 按**非空行数**计，不按句号计：规则要求「每个思考点单独一行」，
-        // 若按 `[。！？]` 数，三行都不带句号会被误判成 0 句
-        // （2026-11-18 自检发现的规则与实现口径不一致）。
-        const counts = body
-          .split('\n')
-          .map((line) => line.trim())
-          .filter((line) => line.length > 0).length
-        if (counts < min) {
-          problems.push(
-            `第 4 段只有 ${counts} 个点：素材里有可回看的思考时应写 ${min} 到 ${FOURTH_SECTION_MAX_LINES} 个点，每个点单独一行（可以写长）`,
-          )
-        }
-      }
+    const empty = index === 3 && body.length === 1 && body[0].trim() === EMPTY_THOUGHT
+    if (!empty && body.some((line) => !/^ {4}/.test(line))) problems.push(`「${title}」每行必须以 4 个半角空格缩进，不能用制表符`)
+    if (body.some((line) => /^(?:[-*+•]|\d+[.)])\s/.test(line.trim()))) problems.push(index === 3 ? '第 4 段不用 - 起行，每个点单独一行' : `「${title}」不能用 - 起行或任何列表符号`)
+    if (index < 3 && body.length > 5) problems.push(`「${title}」真实事件最多 5 条`)
+    if (index === 3 && !empty) {
+      if (body.length > FOURTH_SECTION_MAX_LINES) problems.push(`第 4 段最多 ${FOURTH_SECTION_MAX_LINES} 个点`)
+      if (options.thinkingAvailable === true && body.length < min) problems.push(`第 4 段只有 ${body.length} 个点：素材里有可回看的思考时应写 ${min} 到 ${FOURTH_SECTION_MAX_LINES} 个点`)
     }
   }
 
@@ -1747,7 +1691,7 @@ function selfCheck(text, window, alternates = [], options = {}) {
   // 助手自称的口气：总结必须是用户本人的第一人称，不能写成助手在讲自己做决定。
   // 2026-11-23 实测产出的第 4 段出现「我得先把他的喜好如实告诉她」这种视角错位，
   // 前面只有「第一人称」四个字，没有断言能抓到，所以在这里补机检。
-  const assistantVoice = /(我得先把|我得先|我来告诉|我告诉他|我问(他|她)|我让他|我建议他|作为(助手|AI))/.exec(
+  const assistantVoice = /(我得先把|我得先|我来告诉|作为(助手|AI))/.exec(
     text,
   )
   if (assistantVoice) {
@@ -1777,7 +1721,12 @@ function selfCheck(text, window, alternates = [], options = {}) {
   if (/(^|\n)\s*#\s/.test(text)) problems.push('不得出现 # 标题')
   if (/<\/?[a-zA-Z][^>]*>/.test(text)) problems.push('不得出现 HTML 标签')
   if (/@scene/i.test(text) || /(^|\n)\s*@/.test(text)) problems.push('正文不得出现 @scene 或场景标记')
-  if (/（来源：/.test(text)) problems.push('默认全文不写（来源：…）；仅在对方质疑某条之后，才给被质疑的那一条补来源')
+  const sourceLines = lines.filter((line) => line.includes('（来源：'))
+  const allowedSourceLine = typeof options.sourceAllowedLine === 'string' ? options.sourceAllowedLine.trim() : ''
+  const sourceMarks = text.match(/（来源：/g) ?? []
+  if (sourceMarks.length > 0 && (sourceMarks.length !== 1 || sourceLines.length !== 1 || sourceLines[0].trim() !== allowedSourceLine)) {
+    problems.push('默认全文不写（来源：…）；仅在对方质疑某条之后，允许给那一条单独补一处来源')
+  }
 
   const numbered = lines.filter((line) => /^\d+\./.test(line.trim()) && !FIXED_TITLES.includes(line.trim()))
   if (numbered.length > 0) problems.push('四段之外不出现额外编号块')
@@ -1894,12 +1843,25 @@ async function applyTuningSetting(settingsFile, adjustment) {
       ...adjustment,
     }
     // 若 autoDelayGraceHours 被改过，同步更新毫秒字段；用户偏好小时，毫秒只是内部镜像。
-    const saved = Object.keys(adjustment).length > 0
-    if (saved) {
-      const next = { ...current, [TUNING_KEY]: merged }
-      await writeState(settingsFile, next)
+    const changed = Object.keys(adjustment).length > 0
+    const saved = changed && await writeState(settingsFile, { ...current, [TUNING_KEY]: merged })
+    return { saved, tuning: saved ? merged : (prevTuning ?? {}) }
+  })
+}
+
+async function resetTuningSetting(settingsFile, keys) {
+  return withFileQueue(settingsFile, async () => {
+    const current = await readState(settingsFile)
+    const previous = current[TUNING_KEY]
+    const next = previous && typeof previous === 'object' && !Array.isArray(previous) ? { ...previous } : {}
+    const removed = keys.filter((key) => key in next)
+    for (const key of keys) delete next[key]
+    if (keys.includes('autoDelayGraceHours')) {
+      if (TUNING_MS_KEY in next && !removed.includes('autoDelayGraceHours')) removed.push('autoDelayGraceHours')
+      delete next[TUNING_MS_KEY]
     }
-    return { saved, tuning: merged }
+    const saved = await writeState(settingsFile, { ...current, [TUNING_KEY]: next })
+    return { saved, removed: saved ? removed : [] }
   })
 }
 
@@ -2081,13 +2043,18 @@ async function reconcileReminders(ctx, config, settingsFile, intent, callerId) {
   }
   const persisted = await writeState(settingsFile, next)
 
-  const report = { ok: true, persisted, time, timeDisplay: clockForDisplay(time), targetSessionId: target ?? null, updated: [], created: [], deleted: [], errors: [] }
+  const report = { ok: persisted, persisted, time, timeDisplay: clockForDisplay(time), targetSessionId: target ?? null, updated: [], created: [], deleted: [], errors: [] }
 
+  if (!persisted) {
+    report.errors.push('保存设置失败，请检查文件权限或磁盘空间')
+    return report
+  }
   let catalog
   try {
     catalog = await schedule.catalog()
   } catch (error) {
     report.errors.push(`读取提醒清单失败：${describeError(error)}`)
+    report.ok = false
     return report
   }
   const mine = (Array.isArray(catalog) ? catalog : []).filter((entry) => entry && entry.title === SCHEDULE_TITLE)
@@ -2161,8 +2128,9 @@ async function reconcileReminders(ctx, config, settingsFile, intent, callerId) {
 
   report.reminderCount = (await schedule.catalog().then(
     (rows) => (Array.isArray(rows) ? rows.filter((row) => row && row.title === SCHEDULE_TITLE).length : 0),
-    () => 0,
+    (error) => { report.errors.push(`复查提醒清单失败：${describeError(error)}`); return null },
   ))
+  report.ok = report.persisted && report.errors.length === 0
   return report
 }
 
@@ -2207,6 +2175,8 @@ export function apply(ctx, config = {}) {
   // 插件代为唤醒的 agent（目标会话当时没在运行）。卸载时统一 dispose，
   // 否则这些 agent 会随着插件实例一直留在宿主内存里。
   const ownedAgents = new Map()
+  // 同一会话的取数和成文可能跨分钟或午夜，自检必须保留原取数窗口。
+  const recentWindows = new Map()
   try {
     ctx.effect?.(() => () => {
       for (const handle of ownedAgents.values()) {
@@ -2542,6 +2512,9 @@ export function apply(ctx, config = {}) {
       const snapshotDir =
         config.snapshotDir || path.join(path.dirname(stateFile), 'snapshots')
       const snapshot = await writeSnapshot(snapshotDir, window.date, sources)
+      const windowKey = `${callerId ?? ''}\0${headline}`
+      recentWindows.set(windowKey, window)
+      if (recentWindows.size > 128) recentWindows.delete(recentWindows.keys().next().value)
 
       const eventCount = Number.isInteger(input.deliveredEvents) ? Math.max(0, input.deliveredEvents) : undefined
       const coveredSessions = Number.isInteger(input.deliveredSessions) ? Math.max(0, input.deliveredSessions) : 0
@@ -2649,8 +2622,14 @@ export function apply(ctx, config = {}) {
             `取数结果里 thinkingHints 非空时传 true：要求第 4 段至少写 ${FOURTH_SECTION_MIN_LINES} 个思考点（每点一行），` +
             '只写一行会被判为不合格。',
         },
+        sourceAllowedLine: {
+          type: 'string',
+          description: '仅对方明确质疑或要求核对的那一条传入其完整原文行；只允许该行出现一次（来源：）。',
+        },
         minThinkingSentences: {
-          type: 'number',
+          type: 'integer',
+          minimum: 1,
+          maximum: FOURTH_SECTION_MAX_LINES,
           description: `第 4 段最少的思考点个数，默认 ${FOURTH_SECTION_MIN_LINES}，允许 1–${FOURTH_SECTION_MAX_LINES}。`,
         },
         date: {
@@ -2693,10 +2672,13 @@ export function apply(ctx, config = {}) {
         typeof input.date === 'string' && input.date.trim()
           ? windowForDate(input.date, now, selfTuning.cutoverHour)
           : undefined
-      const candidates = backfill ? [backfill, alternate] : [alternate]
+      const checkerId = exec?.agent?.id
+      const collected = recentWindows.get(`${checkerId ?? ''}\0${(text.split(/\r?\n/)[0] || '').trim()}`)
+      const candidates = [backfill, alternate, collected].filter((candidate) => candidate && (!input.date || candidate.date === input.date))
       const result = selfCheck(text, window, candidates, {
         thinkingAvailable: input.thinkingAvailable === true,
         minThinkingSentences: input.minThinkingSentences,
+        sourceAllowedLine: typeof input.sourceAllowedLine === 'string' ? input.sourceAllowedLine : undefined,
       })
       const deliveredBy = typeof exec === 'object' && exec && exec.agent ? exec.agent.id : undefined
       // 记录时用**实际匹配到的**那份窗口，不能用 now 重算：
@@ -2788,6 +2770,7 @@ export function apply(ctx, config = {}) {
           description:
             '仅 set_tuning 用：要调整的可调项对象。可用键：snippetChars / maxEventsPerKind / charBudget / maxSessions / cutoverHour / autoDelayGraceHours，' +
             '值为对方口语或数值，插件按范围校验（见 description）。只改传入的项。',
+          properties: Object.fromEntries(Object.entries(TUNING_RANGES).map(([key, range]) => [key, { type: 'number', minimum: key === 'charBudget' ? 0 : range.min, maximum: range.max }])),
           additionalProperties: false,
         },
         key: {
@@ -2867,12 +2850,13 @@ export function apply(ctx, config = {}) {
       if (action === 'set_tuning') {
         const rawTuning = typeof input.tuning === 'object' && input.tuning !== null && !Array.isArray(input.tuning) ? input.tuning : {}
         const { tuning: adjustment, errors } = buildTuningAdjustment(rawTuning, TUNING_RANGES)
-        await applyTuningSetting(settingsFile, adjustment)
+        const saved = Object.keys(adjustment).length === 0 || (await applyTuningSetting(settingsFile, adjustment)).saved
+        if (!saved) return { ok: false, changed: [], errors, error: '保存设置失败，请检查文件权限或磁盘空间' }
         const payload = await describeSettings(callerId)
         const changedKeys = Object.keys(adjustment)
         return {
           ...payload,
-          ok: payload.ok,
+          ok: payload.ok && Object.keys(errors).length === 0,
           changed: changedKeys,
           errors,
           message:
@@ -2889,26 +2873,9 @@ export function apply(ctx, config = {}) {
       if (action === 'reset_tuning') {
         const keys = Array.isArray(input.key) ? input.key.filter((k) => typeof k === 'string') : []
         const validKeys = keys.filter((k) => TUNING_RANGES[k])
-        let removed = []
-        if (validKeys.length > 0) {
-          const current = await readState(settingsFile)
-          const prevTuning = current[TUNING_KEY]
-          const base =
-            typeof prevTuning === 'object' && prevTuning !== null && !Array.isArray(prevTuning) ? prevTuning : {}
-          const next = { ...base }
-          for (const k of validKeys) {
-            if (k in next) {
-              delete next[k]
-              removed.push(k)
-            }
-          }
-          // autoDelayGraceHours 与 autoDelayGraceMs 联动：重置小时键兼清毫秒镜像。
-          if (validKeys.includes('autoDelayGraceHours') && TUNING_MS_KEY in next) {
-            delete next[TUNING_MS_KEY]
-            if (!removed.includes('autoDelayGraceHours')) removed.push('autoDelayGraceHours')
-          }
-          await writeState(settingsFile, { ...current, [TUNING_KEY]: next })
-        }
+        const reset = validKeys.length > 0 ? await resetTuningSetting(settingsFile, validKeys) : { saved: true, removed: [] }
+        if (!reset.saved) return { ok: false, reset: [], error: '恢复默认设置失败，请检查文件权限或磁盘空间' }
+        const removed = reset.removed
         const payload = await describeSettings(callerId)
         const unknown = keys.filter((k) => !TUNING_RANGES[k])
         return {
@@ -3177,15 +3144,9 @@ export function apply(ctx, config = {}) {
               }
               if (!valArg || valArg === 'default') {
                 // 恢复默认：把该键从 settings.tuning 分区里移除
-                const current = await readState(settingsFile)
-                const prevTuning = current[TUNING_KEY]
-                const base = typeof prevTuning === 'object' && prevTuning !== null && !Array.isArray(prevTuning) ? prevTuning : {}
-                const next = { ...base }
-                delete next[key]
-                if (key === 'autoDelayGraceHours') delete next[TUNING_MS_KEY]
-                await writeState(settingsFile, { ...current, [TUNING_KEY]: next })
+                const reset = await resetTuningSetting(settingsFile, [key])
                 const payload = await describeSettings(callerId)
-                return { kind: 'success', text: JSON.stringify({ ...payload, ok: payload.ok, reset: [key] }) }
+                return { kind: 'success', text: JSON.stringify({ ...payload, ok: payload.ok && reset.saved, reset: reset.removed, ...(reset.saved ? {} : { error: '恢复默认设置失败' }) }) }
               }
               const sanitized = sanitizeTuningField(key, valArg)
               if (sanitized === undefined) {
@@ -3195,7 +3156,8 @@ export function apply(ctx, config = {}) {
                   text: `${key} 的值越界或不合法：${valArg}（合法范围 ${r.min}–${r.max}）`,
                 }
               }
-              await applyTuningSetting(settingsFile, { [key]: sanitized })
+              const stored = await applyTuningSetting(settingsFile, { [key]: sanitized })
+              if (!stored.saved) return { kind: 'success', text: JSON.stringify({ ok: false, error: '保存设置失败，请检查文件权限或磁盘空间' }) }
               const payload = await describeSettings(callerId)
               return {
                 kind: 'success',
@@ -3211,8 +3173,8 @@ export function apply(ctx, config = {}) {
           const report = hasReminderIntent
             ? await reconcileReminders(ctx, config, settingsFile, intent, callerId)
             : { ok: true }
-          if (logIntent !== undefined) await applyLogSetting(settingsFile, logIntent)
-          if (archivedIntent !== undefined) await applyArchivedSetting(settingsFile, archivedIntent)
+          if (logIntent !== undefined && !await applyLogSetting(settingsFile, logIntent)) return { kind: 'success', text: JSON.stringify({ ok: false, error: '日志设置保存失败' }) }
+          if (archivedIntent !== undefined && !await applyArchivedSetting(settingsFile, archivedIntent)) return { kind: 'success', text: JSON.stringify({ ok: false, error: '归档设置保存失败' }) }
           const payload = await describeSettings(callerId)
           return {
             kind: 'success',
