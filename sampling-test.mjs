@@ -118,7 +118,7 @@ assert.deepEqual(clean.g, { i: 3 })
 assert.equal(clean.j, 'text')
 assert.doesNotThrow(() => JSON.stringify(clean))
 
-// 9) 五类配额总和为 1，思考类不低于 15%（第 4 段要写 2-3 个点）
+// 9) 五类配额总和为 1，思考类不低于 15%（第 4 段要写 2-5 个点）
 const shareSum = Object.values(KIND_SHARE).reduce((sum, value) => sum + value, 0)
 assert.ok(Math.abs(shareSum - 1) < 1e-9, `配额总和应为 1，实际 ${shareSum}`)
 assert.ok(KIND_SHARE.reasoning >= 0.15, '思考类配额应提到 15%')

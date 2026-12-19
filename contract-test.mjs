@@ -19,7 +19,9 @@ const check = (text, extra = {}) => tools.get('daily_summary_selfcheck').execute
 const cases = [
   ['规则正例第一人称通过', async () => assert.equal((await check(draft())).ok, true)],
   ['制表符不是四个半角空格', async () => assert.equal((await check(draft({ first: '今天完成工作。', indent: '\t\t\t\t' }))).ok, false)],
-  ['四个思考点超上界', async () => assert.equal((await check(draft({ first: '今天完成工作。', thoughts: ['甲。', '乙。', '丙。', '丁。'] }))).ok, false)],
+  ['四个思考点在上界内', async () => assert.equal((await check(draft({ first: '今天完成工作。', thoughts: ['甲。', '乙。', '丙。', '丁。'] }))).ok, true)],
+  ['五个思考点在上界内', async () => assert.equal((await check(draft({ first: '今天完成工作。', thoughts: ['甲。', '乙。', '丙。', '丁。', '戊。'] }))).ok, true)],
+  ['六个思考点超上界', async () => assert.equal((await check(draft({ first: '今天完成工作。', thoughts: ['甲。', '乙。', '丙。', '丁。', '戊。', '己。'] }))).ok, false)],
   ['负下界不能绕过校验', async () => assert.equal((await check(draft({ first: '今天完成工作。', thoughts: ['甲。'] }), { minThinkingSentences: -1 })).ok, false)],
   ['缺少正文不能通过', async () => assert.equal((await check(draft({ first: '今天完成工作。' }).replace('    收获：想清楚了一个问题。', ''))).ok, false)],
   ['段标题必须按序顶格', async () => assert.equal((await check(draft({ first: '今天完成工作。' }).replace(FIXED_TITLES[0], '    ' + FIXED_TITLES[0]))).ok, false)],

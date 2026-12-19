@@ -400,7 +400,9 @@ const FIXED_TITLES = [
 
 /** 第 4 段行数下界与上界。文案、自检、参数描述都从这里取，改数字只改这两行。 */
 const FOURTH_SECTION_MIN_LINES = 2
-const FOURTH_SECTION_MAX_LINES = 3
+// 2026-12-19：原来上界是 3，模型每天都会写满 3 个点，看不出点数跟当天素材量有关。
+// 放开到 5，让素材多的日子能多写几个、素材少的写 2 个。
+const FOURTH_SECTION_MAX_LINES = 5
 
 /**
  * 第 4 段「今日份思考」的成文规则 —— **单一真相**。
@@ -415,7 +417,9 @@ const FOURTH_SECTION_MAX_LINES = 3
  */
 const FOURTH_SECTION_RULE =
   '第 4 段不用 - 起行，每个思考点单独成段（一行），每行开头留 4 个半角空格缩进：' +
-  `${FOURTH_SECTION_MIN_LINES} 到 ${FOURTH_SECTION_MAX_LINES} 个点，每个点一行、可以写长（几十到一两百字都行，把一个点说透），` +
+  `${FOURTH_SECTION_MIN_LINES} 到 ${FOURTH_SECTION_MAX_LINES} 个点，` +
+  '点数跟着当天素材量走：可回看的思考多就多写几个（最多 5 个），少就只写 2 个，' +
+  '不要为了凑数硬写，也不要素材一大片却只写 2 个。每个点一行、可以写长（几十到一两百字都行，把一个点说透），' +
   '行与行之间不空行。缩进是为了和段标题在视觉上分开、读起来更清爽；' +
   '没有可回看的思考时写 今天没有记录到可以回看的思考。'
 
