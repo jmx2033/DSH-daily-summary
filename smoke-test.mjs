@@ -573,6 +573,33 @@ assert.equal(
   `用户第一人称不该被拦：${JSON.stringify(userVoiceCheck.problems)}`,
 )
 
+// 2026-12-22：助手动作冒充「我」必须被拦——12-19/12-20 第 4 段写成「我查到根因」
+// 「我实测」「我这边」「我得老实答」，主语是「我」但动作是助手做的。
+{
+  const cases = ['我查到根因了', '我实测同一个模型', '我这边提权弹窗出不来', '我得老实答']
+  for (const phrase of cases) {
+    const text = good.replace('    规则能照着走通，才算写完。', `    ${phrase}，然后呢`)
+    const r = await tools.get('daily_summary_selfcheck').execute({ text }, {})
+    assert.equal(r.ok, false, `「${phrase}」应被拦`)
+    assert.ok(
+      r.problems.some((p) => p.includes('助手动作')),
+      `「${phrase}」应报助手动作：${JSON.stringify(r.problems)}`,
+    )
+  }
+
+  // 正例：用户对助手做的事不该被拦
+  const okText = good.replace(
+    '    规则能照着走通，才算写完。',
+    '    我让他查虚拟化，最后发现是代理没走通，我的教训是先搞清走哪条链路',
+  )
+  const okRes = await tools.get('daily_summary_selfcheck').execute({ text: okText }, {})
+  assert.equal(
+    okRes.ok,
+    true,
+    `「我让他查」不该被拦：${JSON.stringify(okRes.problems)}`,
+  )
+}
+
 // 取数降级：filterSessions 带过滤时报冲突，应改用不带过滤的列表重试
 // （2026-11-30 实测：一个会话头的 live/磁盘不一致，让整天取数整体作废）
 {
