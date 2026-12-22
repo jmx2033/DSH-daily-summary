@@ -582,8 +582,8 @@ assert.equal(
     const r = await tools.get('daily_summary_selfcheck').execute({ text }, {})
     assert.equal(r.ok, false, `「${phrase}」应被拦`)
     assert.ok(
-      r.problems.some((p) => p.includes('agent 动作')),
-      `「${phrase}」应报 agent 动作：${JSON.stringify(r.problems)}`,
+      r.problems.some((p) => p.includes('阿屿动作')),
+      `「${phrase}」应报阿屿动作：${JSON.stringify(r.problems)}`,
     )
   }
 
