@@ -70,19 +70,50 @@ window.__ModuleLoader__.load({
       },
     }
 
+    // 与 icon.svg 同一套图形：翻开的日志本 + 右页落日。
+    // 16px 行内显示时去掉渐变（小尺寸下层次看不清），用统一的蓝紫描边 + 暖日。
     function SummaryIcon() {
+      const stroke = '#5b7ef0'
       return h(
         'svg',
-        { width: 16, height: 16, viewBox: '0 0 64 64', 'aria-hidden': true, style: STYLE.icon },
-        h('rect', { x: 4, y: 4, width: 56, height: 56, rx: 14, fill: '#1f6feb' }),
+        { width: 16, height: 16, viewBox: '0 0 36 36', 'aria-hidden': true, style: STYLE.icon },
         h('path', {
-          d: 'M20 22h24M20 32h24M20 42h14',
-          stroke: '#ffffff',
-          strokeWidth: 4,
+          d: 'M18 11.5C14.8 9.4 10.6 8.9 6.5 9.8V25.4C10.6 24.5 14.8 25 18 27.1',
+          stroke,
+          strokeWidth: 2.2,
           strokeLinecap: 'round',
+          strokeLinejoin: 'round',
           fill: 'none',
         }),
-        h('circle', { cx: 46, cy: 42, r: 7, fill: '#ffd166', stroke: '#1f6feb', strokeWidth: 2 }),
+        h('path', {
+          d: 'M18 11.5C21.2 9.4 25.4 8.9 29.5 9.8V25.4C25.4 24.5 21.2 25 18 27.1',
+          stroke,
+          strokeWidth: 2.2,
+          strokeLinecap: 'round',
+          strokeLinejoin: 'round',
+          fill: 'none',
+        }),
+        h('path', {
+          d: 'M18 11.5V27.1',
+          stroke,
+          strokeWidth: 2.2,
+          strokeLinecap: 'round',
+        }),
+        h('path', {
+          d: 'M9.5 14.2H14.6M9.5 18H14.6M9.5 21.8H13.2',
+          stroke,
+          strokeWidth: 1.7,
+          strokeLinecap: 'round',
+          opacity: 0.78,
+        }),
+        h('circle', { cx: 24.2, cy: 15.4, r: 2.8, fill: '#f5a96b' }),
+        h('path', {
+          d: 'M21.4 21.8H26.5',
+          stroke,
+          strokeWidth: 1.7,
+          strokeLinecap: 'round',
+          opacity: 0.78,
+        }),
       )
     }
 
