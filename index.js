@@ -490,9 +490,13 @@ const USER_VOICE_RULES = [
 const RUNTIME_RULES = [
   // 2026-12-10：第 1、2、3 段也去掉「-」，全段统一用 4 空格缩进。
   // 用户反馈：「这前面 123 的 - 也不用留着的」——列表符号和段标题挤在一起不好看。
-  '第 1、2、3 段每条单独一行、开头留 4 个半角空格缩进（不用 - 或任何列表符号），一事一条，每段真实事件 0 到 5 条；' +
+  // 2026-12-25：原来「0 到 5 条」被模型当成「每段凑满 5 条」，
+  // 固定成「3 条 / 3 充实 2 收获 / 3 条」的模板，看不出当天内容量。
+  // 放宽到 8 条并明说按真实素材量写、不凑数；第 2 段也不要求两类配比。
+  '第 1、2、3 段每条单独一行、开头留 4 个半角空格缩进（不用 - 或任何列表符号），一事一条，' +
+    '每段真实事件 0 到 8 条：按当天真实素材量写，有什么写什么，不要凑数、也不要把同类事拆成几条；' +
     '语料里没有这一方面时写 4 个空格 + 今天没有记录到这方面的事，那不是条目、不计条数、也不算空段。',
-  '第 2 段两类都在时「充实：」「收获：」前缀都出现；只有一类时只出现对应的那一个前缀，不新开段。',
+  '第 2 段有哪类写哪类：「充实：」「收获：」只在真有这类内容时才出现，不要求固定配比、不为了两类都出现而硬凑。',
   FOURTH_SECTION_RULE,
   '段与段之间空一行；段标题顶格，标题行后不留空行直接接第一条。',
   // 口吻规则（2026-12-02 重写）：从「语义判断我是谁」改成「按 speakers 标签查表」。
@@ -1684,7 +1688,7 @@ function selfCheck(text, window, alternates = [], options = {}) {
     const empty = index === 3 && body.length === 1 && body[0].trim() === EMPTY_THOUGHT
     if (!empty && body.some((line) => !/^ {4}/.test(line))) problems.push(`「${title}」每行必须以 4 个半角空格缩进，不能用制表符`)
     if (body.some((line) => /^(?:[-*+•]|\d+[.)])\s/.test(line.trim()))) problems.push(index === 3 ? '第 4 段不用 - 起行，每个点单独一行' : `「${title}」不能用 - 起行或任何列表符号`)
-    if (index < 3 && body.length > 5) problems.push(`「${title}」真实事件最多 5 条`)
+    if (index < 3 && body.length > 8) problems.push(`「${title}」真实事件最多 8 条`)
     if (index === 3 && !empty) {
       if (body.length > FOURTH_SECTION_MAX_LINES) problems.push(`第 4 段最多 ${FOURTH_SECTION_MAX_LINES} 个点`)
       if (options.thinkingAvailable === true && body.length < min) problems.push(`第 4 段只有 ${body.length} 个点：素材里有可回看的思考时应写 ${min} 到 ${FOURTH_SECTION_MAX_LINES} 个点`)

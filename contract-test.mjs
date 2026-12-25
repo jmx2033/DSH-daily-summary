@@ -18,6 +18,11 @@ const draft = ({ first = '我让他去查破甲，结果他绕了一大圈。', 
 const check = (text, extra = {}) => tools.get('daily_summary_selfcheck').execute({ text, thinkingAvailable: true, ...extra }, exec)
 const cases = [
   ['规则正例第一人称通过', async () => assert.equal((await check(draft())).ok, true)],
+  ['第2段可以只有充实没有收获', async () => assert.equal((await check(draft().replace('    收获：想清楚了一个问题。', '    充实：做了一件事。'))).ok, true)],
+  ['前3段每条在上界8条内', async () => {
+    const many = Array.from({ length: 8 }, (_, i) => `    事件${i + 1}。`).join('\n')
+    assert.equal((await check(draft().replace('    今天完成工作。', many))).ok, true)
+  }],
   ['制表符不是四个半角空格', async () => assert.equal((await check(draft({ first: '今天完成工作。', indent: '\t\t\t\t' }))).ok, false)],
   ['四个思考点在上界内', async () => assert.equal((await check(draft({ first: '今天完成工作。', thoughts: ['甲。', '乙。', '丙。', '丁。'] }))).ok, true)],
   ['五个思考点在上界内', async () => assert.equal((await check(draft({ first: '今天完成工作。', thoughts: ['甲。', '乙。', '丙。', '丁。', '戊。'] }))).ok, true)],
