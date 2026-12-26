@@ -8,7 +8,12 @@ import path from 'node:path'
 const stateFile = path.join(os.tmpdir(), `daily-summary-state-${process.pid}.json`)
 const { apply, sampleEvenly } = await import('./index.js')
 
-const now = Date.now()
+// 固定测试基准时刻在白天 14:00：原先用 Date.now() 时，凌晨 00:00–04:00 跑测试会走
+// 04:00 日界的补记分支，而夹具事件全锚在「now 往前 N 分钟」，全落进昨天导致 sessionCount=0。
+// 固定白天时刻让日界三分支的夹具在任何钟点跑都稳定。
+const anchor = new Date()
+anchor.setHours(14, 0, 0, 0)
+const now = anchor.getTime()
 const HOUR = 3600_000
 const DAY = 24 * HOUR
 
@@ -176,7 +181,7 @@ function makeCtx(registry, services = {}, extra = {}) {
   }
 }
 
-apply(makeCtx(tools, { sessionQuery }), { stateFile })
+apply(makeCtx(tools, { sessionQuery }), { stateFile, clock: () => new Date(now) })
 
 assert.deepEqual(
   [...tools.keys()].sort(),
@@ -254,7 +259,7 @@ assert.equal(empty.rules.notice, '说明：未获取到可总结素材。 说明
 
 // 通道缺失时必须如实降级，而不是崩溃或假装有素材
 const degradedTools = new Map()
-apply(makeCtx(degradedTools), { stateFile })
+apply(makeCtx(degradedTools), { stateFile, clock: () => new Date(now) })
 const degraded = await degradedTools.get('daily_summary').execute({}, {})
 assert.equal(degraded.ok, true, '通道缺失不构成失败退出')
 assert.match(degraded.sources.error, /读取通道不可用|会话列表读不出/)
@@ -269,7 +274,7 @@ const flaky = {
   },
 }
 const flakyTools = new Map()
-apply(makeCtx(flakyTools, { sessionQuery: flaky }), { stateFile })
+apply(makeCtx(flakyTools, { sessionQuery: flaky }), { stateFile, clock: () => new Date(now) })
 const partial = await flakyTools.get('daily_summary').execute({}, {})
 assert.equal(partial.ok, true)
 assert.equal(partial.sources.unreadable, 1)
@@ -304,7 +309,7 @@ const singleQuery = {
     }),
 }
 const singleTools = new Map()
-apply(makeCtx(singleTools, { sessionQuery: singleQuery }), { stateFile })
+apply(makeCtx(singleTools, { sessionQuery: singleQuery }), { stateFile, clock: () => new Date(now) })
 const single = await singleTools.get('daily_summary').execute({}, {})
 assertLossless(single, 'single')
 assert.equal(single.sources.sessionCount, 1, '3 个空壳不得把 1 个会话虚报成 4 个')
@@ -333,7 +338,7 @@ const scheduleStub = {
 }
 for (let i = 0; i < 3; i++) {
   const schedTools = new Map()
-  apply(makeCtx(schedTools, { sessionQuery, schedule: scheduleStub }, { sessionId: 'session-current' }), { stateFile })
+  apply(makeCtx(schedTools, { sessionQuery, schedule: scheduleStub }, { sessionId: 'session-current' }), { stateFile, clock: () => new Date(now) })
   // 触发点已改为「工具第一次被调用」，用带 agent 的 exec 调用一次
   await schedTools.get('daily_summary').execute({}, { agent: { id: 'session-current' } })
 }
@@ -350,7 +355,7 @@ const scheduleWithExisting = {
   async create(sessionId, request) { created.push({ sessionId, request }) },
 }
 const dupTools = new Map()
-apply(makeCtx(dupTools, { sessionQuery, schedule: scheduleWithExisting }, { sessionId: 'session-current' }), { stateFile })
+apply(makeCtx(dupTools, { sessionQuery, schedule: scheduleWithExisting }, { sessionId: 'session-current' }), { stateFile, clock: () => new Date(now) })
 await dupTools.get('daily_summary').execute({}, { agent: { id: 'session-current' } })
 await new Promise((r) => setTimeout(r, 30))
 assert.equal(created.length, 0, '已有同标题任务时不得重复创建')
@@ -358,21 +363,21 @@ assert.equal(created.length, 0, '已有同标题任务时不得重复创建')
 // 没有 agent 上下文时不建定时（不猜 sessionId）
 created.length = 0
 const noAgentTools = new Map()
-apply(makeCtx(noAgentTools, { sessionQuery, schedule: scheduleStub }, { sessionId: 'session-current' }), { stateFile })
+apply(makeCtx(noAgentTools, { sessionQuery, schedule: scheduleStub }, { sessionId: 'session-current' }), { stateFile, clock: () => new Date(now) })
 await noAgentTools.get('daily_summary').execute({}, {})
 await new Promise((r) => setTimeout(r, 30))
 assert.equal(created.length, 0, '拿不到 agent.id 时不得凭空建定时')
 
 // 没有 schedule 服务时不得崩
 const noScheduleTools = new Map()
-apply(makeCtx(noScheduleTools, { sessionQuery }), { stateFile })
+apply(makeCtx(noScheduleTools, { sessionQuery }), { stateFile, clock: () => new Date(now) })
 const noScheduleRes = await noScheduleTools.get('daily_summary').execute({}, { agent: { id: 'session-current' } })
 assert.equal(noScheduleRes.ok, true, 'schedule 服务缺席不应影响工具')
 
 // 自动化二：自检通过即自动落「已完整交付」，不依赖模型传 markDelivered
 const freshState = path.join(os.tmpdir(), `daily-summary-fresh-${process.pid}.json`)
 const autoTools = new Map()
-apply(makeCtx(autoTools, { sessionQuery }), { stateFile: freshState })
+apply(makeCtx(autoTools, { sessionQuery }), { stateFile: freshState, clock: () => new Date(now) })
 const autoRes = await autoTools.get('daily_summary').execute({}, {})
 const autoCheck = await autoTools.get('daily_summary_selfcheck').execute({ text: [
   autoRes.headline,
@@ -397,7 +402,7 @@ assert.equal(savedState.lastCompletedDate, autoRes.window.date, '交付日期应
 // 自检不通过时不得标记交付
 const badState = path.join(os.tmpdir(), `daily-summary-bad-${process.pid}.json`)
 const badTools = new Map()
-apply(makeCtx(badTools, { sessionQuery }), { stateFile: badState })
+apply(makeCtx(badTools, { sessionQuery }), { stateFile: badState, clock: () => new Date(now) })
 const badCheck = await badTools.get('daily_summary_selfcheck').execute({ text: '空内容' }, {})
 assert.equal(badCheck.ok, false)
 assert.equal(badCheck.markedDelivered, undefined, '自检不通过不得标记交付')
@@ -407,7 +412,7 @@ assert.equal(badCheck.markedDelivered, undefined, '自检不通过不得标记�
 {
   const emptyState = path.join(os.tmpdir(), `daily-summary-empty-${process.pid}.json`)
   const emptyTools = new Map()
-  apply(makeCtx(emptyTools, { sessionQuery }), { stateFile: emptyState })
+  apply(makeCtx(emptyTools, { sessionQuery }), { stateFile: emptyState, clock: () => new Date(now) })
   const emptyRes = await emptyTools.get('daily_summary').execute({}, {})
   const emptyDraftText = [
     emptyRes.headline,
@@ -637,7 +642,7 @@ assert.equal(
     },
   }
   const degradeTools = new Map()
-  apply(makeCtx(degradeTools, { sessionQuery: degradeQuery }), { stateFile: freshState })
+  apply(makeCtx(degradeTools, { sessionQuery: degradeQuery }), { stateFile: freshState, clock: () => new Date(now) })
   const degradedRes = await degradeTools.get('daily_summary').execute({}, {})
   assert.equal(degradedRes.ok, true, '降级后仍应成功')
   assert.equal(degradedRes.sources.error, undefined, '不该返回错误，应已用无过滤列表救回来')
@@ -662,7 +667,7 @@ assert.equal(
     },
   }
   const deadTools = new Map()
-  apply(makeCtx(deadTools, { sessionQuery: deadQuery }), { stateFile: freshState })
+  apply(makeCtx(deadTools, { sessionQuery: deadQuery }), { stateFile: freshState, clock: () => new Date(now) })
   const deadRes = await deadTools.get('daily_summary').execute({}, {})
   assert.equal(deadRes.ok, true, '通道失败不构成失败退出')
   assert.ok(deadRes.sources.error, '应带回错误')

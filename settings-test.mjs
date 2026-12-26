@@ -438,9 +438,9 @@ const parse = (result) => {
   const summaryTool = ctx.registeredTools.get('daily_summary')
   const got = await summaryTool.execute({}, { agent: { id: 'session-a', followup: () => {} } })
   assert.equal(got.ok, true)
-  // 现在时间 23:47，cutoverHour=6 → 白天分支 in-progress；若默认 4 也是白天，
-  // 故改为断言它确实带 window.branch 且没崩。更细的日界分支见 branch/命令测试。
-  assert.ok(['in-progress', 'in-progress-cutover'].includes(got.window?.branch))
+  // 凌晨 00:00–04:00 跑时按 04:00 日界会走 catch-up；白天走 in-progress。
+  // 这里只断言分支是三者之一且没崩，更细的日界分支见 branch / 命令测试。
+  assert.ok(['in-progress', 'in-progress-cutover', 'catch-up'].includes(got.window?.branch))
 }
 
 // 13) 命令行 tuning <key> <value> 与 tuning <key> default
@@ -590,7 +590,10 @@ const parse = (result) => {
     JSON.stringify({ global: { archivedSessionIds: ['session-a'] } }),
     'utf8',
   )
-  apply(ctx, { stateFile, sessionQuery, archiveStateFile })
+  // 固定白天时钟：session-a 的事件与 tests 共用相对 now 的夹具，凌晨跑会跨日被滤
+  const clock = new Date()
+  clock.setHours(14, 0, 0, 0)
+  apply(ctx, { stateFile, sessionQuery, archiveStateFile, clock: () => clock })
   const summaryTool = ctx.registeredTools.get('daily_summary')
   const on = await summaryTool.execute({}, { agent: { id: 'session-b', followup: () => {} } })
   assert.equal(on.ok, true)
